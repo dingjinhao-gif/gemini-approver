@@ -1,0 +1,31 @@
+#!/bin/bash
+# 重新打包 dmg（先执行 xcodebuild 不需要，直接编译 swift 源码）
+set -e
+cd "$(dirname "$0")"
+APP="$HOME/Applications/Gemini批准助手.app"
+mkdir -p "$APP/Contents/MacOS"
+swiftc -O -parse-as-library app-src/GeminiApprover.swift -o "$APP/Contents/MacOS/GeminiApprover"
+cat > "$APP/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key><string>GeminiApprover</string>
+    <key>CFBundleIdentifier</key><string>com.dingjinhao.gemini-approver</string>
+    <key>CFBundleName</key><string>Gemini批准助手</string>
+    <key>CFBundleDisplayName</key><string>Gemini批准助手</string>
+    <key>CFBundleVersion</key><string>1.0</string>
+    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>LSMinimumSystemVersion</key><string>12.0</string>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+</dict>
+</plist>
+PLIST
+codesign --force --deep --sign - "$APP"
+rm -rf /tmp/approver_dmg && mkdir -p /tmp/approver_dmg
+cp -R "$APP" /tmp/approver_dmg/
+ln -s /Applications /tmp/approver_dmg/Applications
+cp 使用说明.txt /tmp/approver_dmg/ 2>/dev/null || true
+hdiutil create -volname "Gemini批准助手" -srcfolder /tmp/approver_dmg -ov -format UDZO "Gemini批准助手-1.0.dmg"
+echo "dmg built: $(pwd)/Gemini批准助手-1.0.dmg"

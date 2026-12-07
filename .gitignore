@@ -1,0 +1,5 @@
+*.log
+*.dmg
+gemini_v3
+app.log
+.DS_Store
