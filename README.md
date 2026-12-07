@@ -15,7 +15,7 @@
 
 ## 安装
 
-下载 Release 里的 `Gemini批准助手-1.0.dmg`，拖入 Applications。
+下载 Release 里的 `GeminiApprover-1.0.dmg`，拖入 Applications。
 
 首次打开会被 Gatekeeper 拦截（未公证）：右键 → 打开。
 若提示"已损坏"：`xattr -cr /Applications/Gemini批准助手.app`
@@ -32,7 +32,7 @@
 ## 自行构建
 
 ```bash
-./build-dmg.sh   # 产出 Gemini批准助手-1.0.dmg，同时安装到 ~/Applications
+./build-dmg.sh   # 产出 GeminiApprover-1.0.dmg，同时安装到 ~/Applications
 ```
 
 无第三方依赖，只需要 macOS 12+ 和 Xcode 命令行工具（swiftc）。
