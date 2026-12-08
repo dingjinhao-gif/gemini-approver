@@ -1,19 +1,25 @@
 # Gemini 批准助手 — 交接文档
 
-最后更新：2026-12-08（v1.1）
+最后更新：2026-12-08（v1.2）
 
 ## 这是什么
 
 macOS 菜单级小工具：监视 Gemini.app（bundle id `com.google.GeminiMacOS`），
 出现「允许」审批按钮时自动点击；后台对话被侧栏标记「需要注意」时自动切过去批准再切回。
-用户通过 App 界面「开始/暂停」自行控制。
+用户通过主窗口或顶部菜单栏浮窗「开始/暂停」自行控制。
+
+### v1.2 改动记录
+- 修复后台审批双倍计数 Bug：移除日志关键词匹配累加，改为 `AXUIElementPerformAction` 返回 `.success` 时经 `onApprove(1)` 精确计数。
+- 重构原生 SwiftUI 主窗口（460×530，浅色/深色自适应）+ `NSStatusItem + NSPopover` 菜单栏常驻浮窗（关闭主窗口不退出）。
+- 新增「后台对话自动切换批准」独立开关（`autoSwitchBackground`）与结构化语义日志（支持打开 `app.log` / 清空）。
+- 补充真实 Retina 界面截图（`docs/screenshots/`）并完善 `README.md`。
 
 ## 关键位置
 
 - GitHub 仓库（公开）：https://github.com/dingjinhao-gif/gemini-approver
-  - Release v1.1 附件 `GeminiApprover-1.1.dmg`
+  - Release v1.1 附件 `GeminiApprover-1.1.dmg`（v1.2 需在本机执行 `./build-dmg.sh` 后上传）
 - 本机仓库根：`~/gemini-approver/`（已 git init 并关联 origin，可继续改）
-- 本机已安装 App：`~/Applications/Gemini批准助手.app`（v1.1，已授权，可直接用）
+- 本机已安装 App：`~/Applications/Gemini批准助手.app`（v1.1，已授权，本机运行 `./build-dmg.sh` 即可无损升级到 v1.2）
 - App 运行日志：`~/gemini-approver/app.log`
 - 源码单文件：`app-src/GeminiApprover.swift`（SwiftUI App，含全部监视逻辑）
 - 命令行版：`gemini_v3.swift` + `start.sh`/`stop.sh`（无界面，调试用）

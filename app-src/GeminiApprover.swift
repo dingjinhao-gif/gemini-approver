@@ -25,6 +25,31 @@ func findGemini() -> pid_t? {
     return nil
 }
 
+// MARK: - Log model
+
+enum LogKind {
+    case foreground
+    case background
+    case warning
+    case system
+
+    var color: Color {
+        switch self {
+        case .foreground: return Color(NSColor.systemGreen)
+        case .background: return Color(NSColor.systemBlue)
+        case .warning: return Color(NSColor.systemOrange)
+        case .system: return Color(NSColor.secondaryLabelColor)
+        }
+    }
+}
+
+struct LogEntry: Identifiable {
+    let id = UUID()
+    let time: String
+    let kind: LogKind
+    let message: String
+}
+
 // MARK: - Watcher core
 
 class ApproverCore {
@@ -32,7 +57,10 @@ class ApproverCore {
     var app: AXUIElement = AXUIElementCreateApplication(0)
     var pruneFrame = CGRect.zero
     var pruneOn = false
-    var onLog: (String) -> Void = { _ in }
+    var autoSwitchBackground = true
+
+    var onLog: (LogKind, String, String?) -> Void = { _, _, _ in }
+    var onApprove: (Int) -> Void = { _ in }
 
     struct ConvItem {
         var el: AXUIElement
@@ -50,6 +78,7 @@ class ApproverCore {
             }
             return true
         }
+        curPid = 0
         return false
     }
 
@@ -111,7 +140,7 @@ class ApproverCore {
         return s.contains("注意") || s.contains("等待") || s.contains("输入")
     }
 
-    func clickAllows(_ el: AXUIElement, depth: Int) -> Int {
+    func clickAllows(_ el: AXUIElement, depth: Int, logIndividual: Bool) -> Int {
         if depth > 80 { return 0 }
         var n = 0
         let role: String = axCopy(el, kAXRoleAttribute) ?? ""
@@ -125,36 +154,46 @@ class ApproverCore {
             let d: String = axCopy(el, "AXDescription") ?? ""
             if (d.contains("允许") || d.localizedCaseInsensitiveContains("allow")) &&
                (d.contains("快捷键") || d == "允许" || d.lowercased() == "allow") {
-                let (p, s) = posSize(el)
-                AXUIElementPerformAction(el, kAXPressAction as CFString)
-                onLog("点击允许 [\(Int(p.x)),\(Int(p.y))] \(d)")
-                return 1
+                let (p, _) = posSize(el)
+                let err = AXUIElementPerformAction(el, kAXPressAction as CFString)
+                if err == .success {
+                    onApprove(1)
+                    let fileDetail = "点击允许 [\(Int(p.x)),\(Int(p.y))] \(d)"
+                    if logIndividual {
+                        onLog(.foreground, "前台对话 · 自动点击「允许」", fileDetail)
+                    } else {
+                        onLog(.background, "", fileDetail)
+                    }
+                    return 1
+                } else {
+                    onLog(.warning, "点击「允许」失败 (err=\(err.rawValue))", "点击允许失败 err=\(err.rawValue) [\(Int(p.x)),\(Int(p.y))] \(d)")
+                    return 0
+                }
             }
             return 0
         }
         guard let kids: [AXUIElement] = axCopy(el, kAXChildrenAttribute) else { return 0 }
-        for c in kids { n += clickAllows(c, depth: depth + 1) }
+        for c in kids { n += clickAllows(c, depth: depth + 1, logIndividual: logIndividual) }
         return n
     }
 
-    /// one polling cycle; returns status string for UI
-    func cycle() -> String {
-        if !reconnect() { return "Gemini 未运行" }
+    /// One polling cycle; returns (status string, geminiConnected)
+    func cycle() -> (String, Bool) {
+        if !reconnect() { return ("Gemini 未运行", false) }
         var status = "监视中"
         autoreleasepool {
             guard let win = mainWindow() else { status = "无窗口"; return }
             let winTitle: String = axCopy(win, kAXTitleAttribute) ?? ""
-            let items = scanSidebar(win)
-            let needy = items.filter { needsAttention($0) }
+            let needy: [ConvItem] = autoSwitchBackground ? scanSidebar(win).filter { needsAttention($0) } : []
+
             if needy.isEmpty {
                 let (wp, ws) = posSize(win)
                 pruneFrame = CGRect(origin: wp, size: ws)
                 pruneOn = true
-                let n = clickAllows(win, depth: 0)
+                let n = clickAllows(win, depth: 0, logIndividual: true)
                 pruneOn = false
                 if n > 0 {
-                    onLog("前台对话点击 \(n) 个允许")
-                    status = "已批准 \(n) 个"
+                    status = "已批准 \(n) 项"
                 }
             } else {
                 let origName = winTitle.replacingOccurrences(of: "Gemini - ", with: "")
@@ -162,30 +201,37 @@ class ApproverCore {
                 for item in needy {
                     let isActive = winTitle.contains(item.name)
                     if !isActive {
-                        onLog("切换到「\(item.name)」(\(item.status))")
+                        onLog(.background, "", "切换到「\(item.name)」(\(item.status))")
                         AXUIElementPerformAction(item.el, kAXPressAction as CFString)
                         Thread.sleep(forTimeInterval: 1.5)
                         switched = true
                     }
+                    var totalForItem = 0
                     for _ in 0..<3 {
                         guard let w2 = mainWindow() else { break }
                         pruneOn = false
-                        let n = clickAllows(w2, depth: 0)
+                        let n = clickAllows(w2, depth: 0, logIndividual: false)
                         if n == 0 { break }
-                        onLog("「\(item.name)」批准 \(n) 个")
-                        status = "已批准·\(item.name)"
+                        totalForItem += n
                         Thread.sleep(forTimeInterval: 1.0)
+                    }
+                    if totalForItem > 0 {
+                        let uiMsg = isActive
+                            ? "前台「\(item.name)」批准 \(totalForItem) 项"
+                            : "后台「\(item.name)」批准 \(totalForItem) 项并切回"
+                        onLog(.background, uiMsg, "「\(item.name)」批准 \(totalForItem) 个")
+                        status = "已批准·\(item.name)"
                     }
                 }
                 if switched {
                     if let origItem = scanSidebar(win).first(where: { origName.contains($0.name) || $0.name == origName }) {
-                        onLog("切回「\(origItem.name)」")
+                        onLog(.background, "", "切回「\(origItem.name)」")
                         AXUIElementPerformAction(origItem.el, kAXPressAction as CFString)
                     }
                 }
             }
         }
-        return status
+        return (status, true)
     }
 }
 
@@ -193,17 +239,48 @@ class ApproverCore {
 
 class AppState: ObservableObject {
     @Published var running = false
-    @Published var trusted = false
+    @Published var trusted = AXIsProcessTrusted()
+    @Published var geminiConnected = (findGemini() != nil)
     @Published var statusLine = "已暂停"
-    @Published var logText = ""
+    @Published var logEntries: [LogEntry] = []
     @Published var clickCount = 0
+    @Published var preventDisplaySleep = true
+    @Published var autoSwitchBackground = true {
+        didSet {
+            core.autoSwitchBackground = autoSwitchBackground
+            appendLog(.system, autoSwitchBackground ? "已开启后台对话自动切换批准" : "已关闭后台对话自动切换（仅监视前台）")
+        }
+    }
+    @Published var powerAssertionOn = false
 
     let core = ApproverCore()
     var thread: Thread?
     let logPath = NSHomeDirectory() + "/gemini-approver/app.log"
-    @Published var preventDisplaySleep = true
     var powerAssertion: IOPMAssertionID = 0
-    var powerAssertionOn = false
+
+    private let uiTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
+
+    private let fileTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "MM-dd HH:mm:ss"
+        return f
+    }()
+
+    init() {
+        core.autoSwitchBackground = autoSwitchBackground
+        core.onApprove = { [weak self] count in
+            DispatchQueue.main.async {
+                self?.clickCount += count
+            }
+        }
+        core.onLog = { [weak self] kind, uiMsg, fileMsg in
+            self?.appendLog(kind, uiMsg, fileMessage: fileMsg)
+        }
+    }
 
     func setDisplaySleepPrevention(_ on: Bool) {
         if on && !powerAssertionOn {
@@ -215,39 +292,33 @@ class AppState: ObservableObject {
                 &id)
             if ok == kIOReturnSuccess {
                 powerAssertion = id
-                powerAssertionOn = true
-                appendLog("已开启防止屏幕睡眠（监视期间不会自动锁屏）")
+                DispatchQueue.main.async { self.powerAssertionOn = true }
+                appendLog(.system, "已开启防屏幕睡眠断言")
             }
         } else if !on && powerAssertionOn {
             IOPMAssertionRelease(powerAssertion)
-            powerAssertionOn = false
-            appendLog("已恢复屏幕睡眠/锁屏")
+            DispatchQueue.main.async { self.powerAssertionOn = false }
+            appendLog(.system, "已恢复系统屏幕休眠")
         }
     }
 
-    init() {
-        core.onLog = { [weak self] msg in
-            self?.appendLog(msg)
-            if msg.contains("批准") || msg.contains("点击允许") {
-                DispatchQueue.main.async { self?.clickCount += 1 }
+    func appendLog(_ kind: LogKind, _ uiMsg: String, fileMessage: String? = nil) {
+        let now = Date()
+        let uiTs = uiTimeFormatter.string(from: now)
+        let fileTs = fileTimeFormatter.string(from: now)
+
+        if !uiMsg.isEmpty {
+            let entry = LogEntry(time: uiTs, kind: kind, message: uiMsg)
+            DispatchQueue.main.async {
+                self.logEntries.insert(entry, at: 0)
+                if self.logEntries.count > 200 {
+                    self.logEntries.removeLast(self.logEntries.count - 200)
+                }
             }
         }
-    }
 
-    func ts() -> String {
-        let f = DateFormatter(); f.dateFormat = "MM-dd HH:mm:ss"
-        return f.string(from: Date())
-    }
-
-    func appendLog(_ msg: String) {
-        let line = "[\(ts())] \(msg)"
-        DispatchQueue.main.async {
-            self.logText = line + "\n" + self.logText
-            if self.logText.count > 20000 {
-                self.logText = String(self.logText.prefix(20000))
-            }
-        }
-        if let data = (line + "\n").data(using: .utf8) {
+        let toWrite = fileMessage ?? uiMsg
+        if !toWrite.isEmpty, let data = "[\(fileTs)] \(toWrite)\n".data(using: .utf8) {
             if let h = FileHandle(forWritingAtPath: logPath) {
                 h.seekToEndOfFile(); h.write(data); try? h.close()
             } else {
@@ -256,19 +327,32 @@ class AppState: ObservableObject {
         }
     }
 
+    func clearLogs() {
+        logEntries.removeAll()
+    }
+
+    func openLogFile() {
+        let url = URL(fileURLWithPath: logPath)
+        if !FileManager.default.fileExists(atPath: logPath) {
+            try? "".write(to: url, atomically: true, encoding: .utf8)
+        }
+        NSWorkspace.shared.open(url)
+    }
+
     func start() {
         guard !running else { return }
         running = true
         statusLine = "监视中"
-        appendLog("开始监视")
+        appendLog(.system, "开始监视 Gemini.app")
         setDisplaySleepPrevention(preventDisplaySleep)
         if thread == nil || !thread!.isExecuting {
             thread = Thread { [weak self] in
                 guard let self = self else { return }
                 while !Thread.current.isCancelled {
                     if self.running && AXIsProcessTrusted() {
-                        let s = self.core.cycle()
+                        let (s, connected) = self.core.cycle()
                         DispatchQueue.main.async {
+                            self.geminiConnected = connected
                             if self.running { self.statusLine = s }
                         }
                     }
@@ -281,98 +365,554 @@ class AppState: ObservableObject {
     }
 
     func pause() {
+        guard running else { return }
         running = false
         statusLine = "已暂停"
-        appendLog("暂停监视")
+        appendLog(.system, "已暂停监视")
         setDisplaySleepPrevention(false)
     }
 
-    func refreshTrust() {
+    func toggleRunning() {
+        if running { pause() } else { start() }
+    }
+
+    func refreshEnvironment() {
         trusted = AXIsProcessTrusted()
+        geminiConnected = (findGemini() != nil)
+    }
+
+    func requestAccessibilityPermission() {
+        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(opts)
     }
 }
 
-// MARK: - SwiftUI views
+// MARK: - Main Window View
 
 struct ContentView: View {
     @ObservedObject var state: AppState
     let timer = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
 
+    private var heroTitle: String {
+        if !state.trusted { return "等待授权" }
+        return state.running ? state.statusLine : "已暂停"
+    }
+
+    private var heroSubtitle: String {
+        if !state.trusted { return "请先在系统设置中授予辅助功能权限" }
+        if state.geminiConnected {
+            return state.running ? "Gemini.app 已连接 · 自动审批就绪" : "Gemini.app 已连接"
+        } else {
+            return "未检测到 Gemini.app 运行"
+        }
+    }
+
+    private var sleepMetricText: String {
+        if !state.preventDisplaySleep { return "已关闭" }
+        return state.powerAssertionOn ? "已开启" : "待监视"
+    }
+
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 12) {
+            // Permission warning banner (shown when not authorized)
             if !state.trusted {
-                VStack(spacing: 8) {
-                    Text("需要辅助功能权限").font(.headline)
-                    Text("点击下方按钮授权后，回到本窗口即可").font(.caption).foregroundColor(.secondary)
-                    Button("打开授权设置") {
-                        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-                        _ = AXIsProcessTrustedWithOptions(opts)
+                permissionBanner
+            }
+
+            // Status Hero Card
+            statusHeroCard
+
+            // 3-column compact metrics strip
+            HStack(spacing: 10) {
+                metricCard(title: "已批准") {
+                    Text("\(state.clickCount) 次")
+                        .font(.system(size: 16, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                }
+                .contextMenu {
+                    Button("重置计数") { state.clickCount = 0 }
+                }
+
+                metricCard(title: "辅助功能") {
+                    HStack(spacing: 5) {
+                        Image(systemName: state.trusted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundColor(state.trusted ? .green : .orange)
+                            .font(.system(size: 14))
+                        Text(state.trusted ? "已授权" : "未授权")
+                            .font(.system(size: 15, weight: .semibold))
                     }
                 }
-                .padding(8)
-                .background(Color.orange.opacity(0.15))
-                .cornerRadius(8)
+
+                metricCard(title: "屏幕防锁屏") {
+                    HStack(spacing: 5) {
+                        Image(systemName: state.powerAssertionOn ? "sun.max.fill" : "moon.zzz")
+                            .foregroundColor(state.powerAssertionOn ? .blue : .secondary)
+                            .font(.system(size: 13))
+                        Text(sleepMetricText)
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                }
             }
 
-            HStack {
-                Circle()
-                    .fill(state.running ? Color.green : Color.gray)
-                    .frame(width: 12, height: 12)
-                Text(state.statusLine).font(.headline)
-                Spacer()
-                Text("已批准 \(state.clickCount) 次").foregroundColor(.secondary)
-            }
+            // Grouped Settings Card
+            settingsCard
 
-            Toggle("监视时阻止屏幕自动锁屏", isOn: Binding(
-                get: { state.preventDisplaySleep },
-                set: { v in
-                    state.preventDisplaySleep = v
-                    if state.running { state.setDisplaySleepPrevention(v) }
-                }))
-                .font(.caption)
-                .toggleStyle(.checkbox)
-
-            Button(action: {
-                if state.running { state.pause() } else { state.start() }
-            }) {
-                Text(state.running ? "暂停" : "开始")
-                    .font(.title2.bold())
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(state.running ? .red : .green)
-            .disabled(!state.trusted)
-            .keyboardShortcut(.return, modifiers: [])
-
-            ScrollView {
-                Text(state.logText.isEmpty ? "暂无日志" : state.logText)
-                    .font(.system(size: 11, design: .monospaced))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-            }
-            .background(Color.black.opacity(0.05))
-            .cornerRadius(6)
+            // Activity Log Card
+            logCard
         }
         .padding(16)
-        .frame(width: 420, height: 400)
-        .onReceive(timer) { _ in state.refreshTrust() }
+        .frame(width: 460, height: 530)
+        .background(Color(NSColor.windowBackgroundColor))
+        .onReceive(timer) { _ in state.refreshEnvironment() }
+        .onAppear { state.refreshEnvironment() }
+    }
+
+    private var permissionBanner: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "exclamationmark.shield.fill")
+                .font(.system(size: 24))
+                .foregroundColor(.orange)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("需要辅助功能权限")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("批准助手需要辅助功能权限以自动确认操作")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+            }
+
+            Spacer()
+
+            Button("打开授权设置") {
+                state.requestAccessibilityPermission()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        }
+        .padding(12)
+        .background(Color.orange.opacity(0.12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.orange.opacity(0.35), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var statusHeroCard: some View {
+        HStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill((state.running ? Color.green : Color.gray).opacity(0.22))
+                    .frame(width: 24, height: 24)
+                Circle()
+                    .fill(state.running ? Color.green : Color.gray)
+                    .frame(width: 10, height: 10)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(heroTitle)
+                    .font(.system(size: 20, weight: .bold))
+                    .lineLimit(1)
+                Text(heroSubtitle)
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            Button(action: { state.toggleRunning() }) {
+                HStack(spacing: 6) {
+                    Image(systemName: state.running ? "pause.circle.fill" : "play.circle.fill")
+                        .font(.system(size: 14))
+                    Text(state.running ? "暂停" : "开始")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .foregroundColor(state.running ? .primary : .white)
+                .background(
+                    Capsule()
+                        .fill(state.running ? Color.primary.opacity(0.08) : Color.accentColor)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(!state.trusted)
+            .opacity(state.trusted ? 1.0 : 0.45)
+            .keyboardShortcut(.return, modifiers: [])
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(state.running ? Color.green.opacity(0.09) : Color(NSColor.controlBackgroundColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(state.running ? Color.green.opacity(0.35) : Color.primary.opacity(0.08), lineWidth: 1)
+        )
+    }
+
+    private func metricCard<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: 11))
+                .foregroundColor(.secondary)
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(Color(NSColor.controlBackgroundColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .stroke(Color.primary.opacity(0.07), lineWidth: 1)
+        )
+    }
+
+    private var settingsCard: some View {
+        VStack(spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("监视时阻止屏幕自动锁屏")
+                        .font(.system(size: 13, weight: .medium))
+                    Text("暂停或退出后自动恢复系统休眠")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { state.preventDisplaySleep },
+                    set: { v in
+                        state.preventDisplaySleep = v
+                        if state.running { state.setDisplaySleepPrevention(v) }
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+
+            Divider()
+                .padding(.horizontal, 14)
+
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("后台对话自动切换批准")
+                        .font(.system(size: 13, weight: .medium))
+                    Text("检测侧栏待处理提示，自动批准并切回原对话")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                Toggle("", isOn: $state.autoSwitchBackground)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(NSColor.controlBackgroundColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.primary.opacity(0.07), lineWidth: 1)
+        )
+    }
+
+    private var logCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("实时日志")
+                    .font(.system(size: 12, weight: .semibold))
+                Spacer()
+                Button("打开文件") {
+                    state.openLogFile()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+
+                Button("清空") {
+                    state.clearLogs()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(state.logEntries.isEmpty)
+            }
+
+            if state.logEntries.isEmpty {
+                VStack {
+                    Spacer()
+                    Text("暂无活动日志")
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        ForEach(state.logEntries) { entry in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Circle()
+                                    .fill(entry.kind.color)
+                                    .frame(width: 6, height: 6)
+                                    .offset(y: -1)
+                                Text(entry.time)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(.secondary)
+                                Text(entry.message)
+                                    .font(.system(size: 12))
+                                    .foregroundColor(.primary)
+                                    .textSelection(.enabled)
+                                    .lineLimit(2)
+                                Spacer(minLength: 0)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(NSColor.controlBackgroundColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.primary.opacity(0.07), lineWidth: 1)
+        )
     }
 }
 
+// MARK: - Menu Bar Popover View
+
+struct MenuBarPopoverView: View {
+    @ObservedObject var state: AppState
+    let onOpenMainWindow: () -> Void
+    let onQuit: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // Header
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Gemini 批准助手")
+                        .font(.system(size: 13, weight: .semibold))
+                    Spacer()
+                    Text("v1.2")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+                }
+
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(state.running ? Color.green : Color.gray)
+                        .frame(width: 7, height: 7)
+                    Text("\(state.running ? "监视中" : "已暂停") · 已批准 \(state.clickCount) 次")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                        .monospacedDigit()
+                }
+            }
+
+            Divider()
+
+            // Quick toggles
+            HStack {
+                Text("防自动锁屏")
+                    .font(.system(size: 12))
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { state.preventDisplaySleep },
+                    set: { v in
+                        state.preventDisplaySleep = v
+                        if state.running { state.setDisplaySleepPrevention(v) }
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+            }
+
+            HStack {
+                Text("后台自动切换")
+                    .font(.system(size: 12))
+                Spacer()
+                Toggle("", isOn: $state.autoSwitchBackground)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+            }
+
+            Divider()
+
+            // Actions
+            VStack(spacing: 4) {
+                popoverActionRow(
+                    title: state.running ? "暂停监视" : "开始监视",
+                    icon: state.running ? "pause.fill" : "play.fill",
+                    disabled: !state.trusted
+                ) {
+                    state.toggleRunning()
+                }
+
+                popoverActionRow(title: "打开主窗口", icon: "macwindow") {
+                    onOpenMainWindow()
+                }
+
+                popoverActionRow(title: "退出", icon: "power") {
+                    onQuit()
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 240)
+    }
+
+    private func popoverActionRow(title: String, icon: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .frame(width: 14)
+                    .font(.system(size: 11))
+                Text(title)
+                    .font(.system(size: 12))
+                Spacer()
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.05)))
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.45 : 1.0)
+    }
+}
+
+// MARK: - AppDelegate (Main Window + Menu Bar Status Item)
+
 class AppDelegate: NSObject, NSApplicationDelegate {
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    let state = AppState()
+    var mainWindow: NSWindow?
+    var statusItem: NSStatusItem?
+    var popover: NSPopover?
+    var statusObserver: Any?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        setupMainWindow()
+        setupMenuBar()
+        statusObserver = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.updateStatusItemIcon()
+        }
+    }
+
+    private func setupMainWindow() {
+        let hosting = NSHostingController(rootView: ContentView(state: state))
+        let win = NSWindow(contentViewController: hosting)
+        win.title = "Gemini 批准助手  v1.2"
+        win.styleMask = [.titled, .closable, .miniaturizable]
+        win.titlebarAppearsTransparent = false
+        win.isReleasedWhenClosed = false
+        win.center()
+        win.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        self.mainWindow = win
+    }
+
+    private func setupMenuBar() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if let button = item.button {
+            button.action = #selector(togglePopover(_:))
+            button.target = self
+        }
+        self.statusItem = item
+        updateStatusItemIcon()
+
+        let pop = NSPopover()
+        pop.behavior = .transient
+        pop.contentViewController = NSHostingController(
+            rootView: MenuBarPopoverView(
+                state: state,
+                onOpenMainWindow: { [weak self] in
+                    self?.popover?.performClose(nil)
+                    self?.showMainWindow()
+                },
+                onQuit: { [weak self] in
+                    self?.state.setDisplaySleepPrevention(false)
+                    NSApp.terminate(nil)
+                }
+            )
+        )
+        self.popover = pop
+    }
+
+    private func updateStatusItemIcon() {
+        guard let button = statusItem?.button else { return }
+        let symbolName = state.running ? "checkmark.shield.fill" : "shield"
+        let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Gemini 批准助手")
+        img?.isTemplate = true
+        button.image = img
+        button.toolTip = state.running
+            ? "Gemini 批准助手：监视中（已批准 \(state.clickCount) 次）"
+            : "Gemini 批准助手：已暂停"
+    }
+
+    @objc private func togglePopover(_ sender: Any?) {
+        guard let pop = popover, let button = statusItem?.button else { return }
+        if pop.isShown {
+            pop.performClose(sender)
+        } else {
+            state.refreshEnvironment()
+            pop.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
+    func showMainWindow() {
+        if mainWindow == nil {
+            setupMainWindow()
+        }
+        mainWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { showMainWindow() }
+        return true
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        // Keep running in menu bar when main window is closed
+        return false
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        state.setDisplaySleepPrevention(false)
+    }
 }
 
 @main
-struct GeminiApproverApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-    @StateObject private var state = AppState()
-
-    var body: some Scene {
-        WindowGroup {
-            ContentView(state: state)
-        }
-        .windowResizability(.contentSize)
+struct GeminiApproverLauncher {
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.regular)
+        app.run()
     }
 }
