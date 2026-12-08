@@ -3,8 +3,9 @@
 set -e
 cd "$(dirname "$0")"
 APP="$HOME/Applications/Gemini批准助手.app"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 swiftc -O -parse-as-library app-src/GeminiApprover.swift -o "$APP/Contents/MacOS/GeminiApprover"
+cp app-src/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -14,6 +15,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIdentifier</key><string>com.dingjinhao.gemini-approver</string>
     <key>CFBundleName</key><string>Gemini批准助手</string>
     <key>CFBundleDisplayName</key><string>Gemini批准助手</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleVersion</key><string>1.2</string>
     <key>CFBundleShortVersionString</key><string>1.2</string>
     <key>CFBundlePackageType</key><string>APPL</string>
