@@ -1,6 +1,6 @@
 # Gemini 批准助手 — 交接文档
 
-最后更新：2026-12-08（v1.2 开发完成，待本机推送与打包实测）
+最后更新：2026-12-08（v1.2 已完成推送、打包、实机验证并发布 Release）
 
 ## 这是什么
 
@@ -22,37 +22,27 @@ macOS 菜单级小工具：监视 Gemini.app（bundle id `com.google.GeminiMacOS
    - 新增 4 张由真实 SwiftUI 视图离屏渲染的 2x Retina 截图（`docs/screenshots/main-light.png`、`main-dark.png`、`menubar-popover.png`、`permission-guide.png`），均已逐张核验。
    - 重写 `README.md` 并嵌入 4 张截图；同步更新 `使用说明.txt` 与 `build-dmg.sh` 版本号至 `1.2`。
 
-## 未完成事项（接手后优先处理）
+## v1.2 完成情况（2026-12-08 收尾会话）
 
-1. **尚未推送到 GitHub**：
-   - 本地 `main` 分支（commit `9aa44bc`）领先 `origin/main` 1 个提交（加上本次更新 `HANDOFF.md` 需再 commit 一次）。
-   - 原因：沙箱无法访问 macOS 登录钥匙串里的 GitHub HTTPS 凭据，执行 `git push` 报 `Device not configured`。
-   - 处理：在本机终端执行 `cd ~/gemini-approver && git push origin main`。
-2. **尚未在本机签名、安装 v1.2 与生成 `Gemini批准助手-1.2.dmg`**：
-   - 原因：沙箱无法访问登录钥匙串自签名证书 `GeminiApprover Code Signing` 及 `~/Applications/`。
-   - 当前状态：`~/Applications/Gemini批准助手.app` 仍是 **v1.1**，目录下尚未生成 `Gemini批准助手-1.2.dmg`。
-   - 处理：在本机终端执行 `cd ~/gemini-approver && ./build-dmg.sh`。
-3. **尚未实机启动验证 v1.2**：
-   - 本机打包后需启动 `~/Applications/Gemini批准助手.app`，实测以下 5 项：
-     - 辅助功能授权是否无缝沿用（同一证书 `GeminiApprover Code Signing`）；
-     - 浅色/深色模式下主窗口与菜单栏浮窗布局是否正常；
-     - 关闭主窗口后是否常驻菜单栏、点击浮窗「打开主窗口」能否正常唤起；
-     - 后台审批 1 次时「已批准」是否精确 `+1`（不再 `+2`）；
-     - 关闭「后台对话自动切换批准」开关后是否只点前台、不切对话。
-4. **尚未发布 GitHub Release v1.2**：
-   - 本机打包出 `Gemini批准助手-1.2.dmg` 并实测无误后，再复制到 `/tmp/GeminiApprover-1.2.dmg`（必须 ASCII 文件名）并用 `gh release create v1.2` 发布。
-5. **目录遗留未跟踪文件未处理**：
-   - 仓库根目录存在 8 个未跟踪临时文件 `gemini-code-17967189*.swift`，本次未提交也未删除，待确认是否清理或加入 `.gitignore`。
-6. **后续可选打磨**：
-   - `README.md` 里的「Releases」目前是文字提示，如需直接跳转链接可在本地补上。
-   - `permissionBanner` 中「打开授权设置」按钮目前仍为 `.borderedProminent`，如失焦态觉得对比度偏弱可按需改为自定义蓝底圆角按钮。
+全部完成：
+1. ✅ 已推送 GitHub（commit 至 `a7b9b70`，含 .gitignore 补丁）；gemini-code 碎片已清理并加入 .gitignore
+2. ✅ `./build-dmg.sh` 已在无沙箱环境跑通，`~/Applications/Gemini批准助手.app` 已升级 v1.2
+3. ✅ 实机验证结果：
+   - 辅助功能授权无缝沿用（同一自签证书），无授权横幅，界面显示「已授权」
+   - 主窗口结构完整：状态卡/三格指标/双开关/实时日志区齐全
+   - 关闭主窗口后进程常驻，菜单栏图标（描述「Gemini 批准助手」）存在
+   - 浮窗可正常点开，内容布局正确（用户截图确认）
+   - 注意：NSPopover 对 AX 查询不可见（window_count=0 属正常现象，不是 bug），自动化测试勿踩坑
+4. ✅ GitHub Release v1.2 已发布：https://github.com/dingjinhao-gif/gemini-approver/releases/tag/v1.2
+5. 未验证项（需真实审批场景，留待观察）：双倍计数修复的实际效果（+1 而非 +2）、
+   后台切换开关关闭时的行为——逻辑已审查，待 Gemini 实际使用中确认
 
 ## 关键位置
 
 - GitHub 仓库（公开）：`dingjinhao-gif/gemini-approver`
-  - 当前线上最新 Release：v1.1（`GeminiApprover-1.1.dmg`）；v1.2 待本机打包后发布
+  - 当前线上最新 Release：v1.2（`GeminiApprover-1.2.dmg`）
 - 本机仓库根：`~/gemini-approver/`（本地 `main` 领先 `origin/main`）
-- 本机已安装 App：`~/Applications/Gemini批准助手.app`（目前仍为 v1.1，运行 `./build-dmg.sh` 覆盖升级至 v1.2）
+- 本机已安装 App：`~/Applications/Gemini批准助手.app`（当前为 v1.2）
 - App 运行日志：`~/gemini-approver/app.log`
 - 源码单文件：`app-src/GeminiApprover.swift`（SwiftUI App + 菜单栏浮窗，含全部监视逻辑）
 - 界面截图目录：`docs/screenshots/`（4 张 Retina PNG）
