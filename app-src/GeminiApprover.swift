@@ -1,6 +1,7 @@
 import SwiftUI
 import Cocoa
 import ApplicationServices
+import IOKit.pwr_mgt
 
 // MARK: - AX helpers
 
@@ -200,6 +201,29 @@ class AppState: ObservableObject {
     let core = ApproverCore()
     var thread: Thread?
     let logPath = NSHomeDirectory() + "/gemini-approver/app.log"
+    @Published var preventDisplaySleep = true
+    var powerAssertion: IOPMAssertionID = 0
+    var powerAssertionOn = false
+
+    func setDisplaySleepPrevention(_ on: Bool) {
+        if on && !powerAssertionOn {
+            var id = IOPMAssertionID(0)
+            let ok = IOPMAssertionCreateWithName(
+                kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+                IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                "Gemini批准助手监视中，防止锁屏后无法自动批准" as CFString,
+                &id)
+            if ok == kIOReturnSuccess {
+                powerAssertion = id
+                powerAssertionOn = true
+                appendLog("已开启防止屏幕睡眠（监视期间不会自动锁屏）")
+            }
+        } else if !on && powerAssertionOn {
+            IOPMAssertionRelease(powerAssertion)
+            powerAssertionOn = false
+            appendLog("已恢复屏幕睡眠/锁屏")
+        }
+    }
 
     init() {
         core.onLog = { [weak self] msg in
@@ -237,6 +261,7 @@ class AppState: ObservableObject {
         running = true
         statusLine = "监视中"
         appendLog("开始监视")
+        setDisplaySleepPrevention(preventDisplaySleep)
         if thread == nil || !thread!.isExecuting {
             thread = Thread { [weak self] in
                 guard let self = self else { return }
@@ -259,6 +284,7 @@ class AppState: ObservableObject {
         running = false
         statusLine = "已暂停"
         appendLog("暂停监视")
+        setDisplaySleepPrevention(false)
     }
 
     func refreshTrust() {
@@ -296,6 +322,15 @@ struct ContentView: View {
                 Spacer()
                 Text("已批准 \(state.clickCount) 次").foregroundColor(.secondary)
             }
+
+            Toggle("监视时阻止屏幕自动锁屏", isOn: Binding(
+                get: { state.preventDisplaySleep },
+                set: { v in
+                    state.preventDisplaySleep = v
+                    if state.running { state.setDisplaySleepPrevention(v) }
+                }))
+                .font(.caption)
+                .toggleStyle(.checkbox)
 
             Button(action: {
                 if state.running { state.pause() } else { state.start() }
