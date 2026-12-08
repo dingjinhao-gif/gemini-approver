@@ -3,3 +3,4 @@
 gemini_v3
 app.log
 .DS_Store
+gemini-code-*.swift
