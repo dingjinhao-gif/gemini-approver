@@ -235,6 +235,11 @@ class ApproverCore {
     }
 }
 
+func appVersionString() -> String {
+    let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    return v ?? "?"
+}
+
 // MARK: - UI state
 
 class AppState: ObservableObject {
@@ -710,7 +715,7 @@ struct MenuBarPopoverView: View {
                     Text("Gemini 批准助手")
                         .font(.system(size: 13, weight: .semibold))
                     Spacer()
-                    Text("v1.2")
+                    Text("v" + appVersionString())
                         .font(.system(size: 10, weight: .medium))
                         .foregroundColor(.secondary)
                         .padding(.horizontal, 6)
@@ -824,7 +829,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private func setupMainWindow() {
         let hosting = NSHostingController(rootView: ContentView(state: state))
         let win = NSWindow(contentViewController: hosting)
-        win.title = "Gemini 批准助手  v1.2"
+        win.title = "Gemini 批准助手  v" + appVersionString()
         win.styleMask = [.titled, .closable, .miniaturizable]
         win.titlebarAppearsTransparent = false
         win.isReleasedWhenClosed = false
