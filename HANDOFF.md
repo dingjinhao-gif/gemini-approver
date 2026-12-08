@@ -1,6 +1,6 @@
 # Gemini 批准助手 — 交接文档
 
-最后更新：2026-12-08（v1.2 已完成推送、打包、实机验证并发布 Release）
+最后更新：2026-12-08（v1.2.1 已发布：应用图标 + 动态版本号）
 
 ## 这是什么
 
@@ -40,9 +40,9 @@ macOS 菜单级小工具：监视 Gemini.app（bundle id `com.google.GeminiMacOS
 ## 关键位置
 
 - GitHub 仓库（公开）：`dingjinhao-gif/gemini-approver`
-  - 当前线上最新 Release：v1.2（`GeminiApprover-1.2.dmg`）
+  - 当前线上最新 Release：v1.2.1（`GeminiApprover-1.2.1.dmg`，含应用图标）
 - 本机仓库根：`~/gemini-approver/`（本地 `main` 领先 `origin/main`）
-- 本机已安装 App：`~/Applications/Gemini批准助手.app`（当前为 v1.2）
+- 本机已安装 App：`~/Applications/Gemini批准助手.app`（当前为 v1.2.1，含图标）
 - App 运行日志：`~/gemini-approver/app.log`
 - 源码单文件：`app-src/GeminiApprover.swift`（SwiftUI App + 菜单栏浮窗，含全部监视逻辑）
 - 界面截图目录：`docs/screenshots/`（4 张 Retina PNG）
@@ -98,6 +98,12 @@ macOS 锁屏/屏保后一切 AX 读取点击都被系统禁止。
 - 切换对话批准时会短暂打断用户正在进行的输入（v1.2 已加「后台对话自动切换批准」开关缓解）
 - 未做开机自启；未公证（要分享面广的话需要 $99 开发者账号做 notarization）
 - 扫描在 Gemini 高负载时可能退化到 5-8 秒一轮，AXObserver 推送代替轮询是潜在优化但未验证
+
+## git push 网络坑（本次实测）
+
+走 FlClash 代理时，含较大二进制（如图标 2MB+）的 push 会报 HTTP 400 / sideband disconnect。
+解法：`git -c http.postBuffer=2147483648 push origin main`（单次非分块传输），一次即过。
+Release 附件上传（gh release upload/create）不受此影响。
 
 ## 快速上手（本机接手命令）
 
