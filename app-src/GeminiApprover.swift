@@ -256,8 +256,6 @@ class BridgeWatcher {
     private var thread: Thread?
     private var runningFlag = false
     private let fm = FileManager.default
-    private let lock = NSLock()
-    private var activeTasks = 0
 
     func ensureDirs() {
         for d in [inbox, outbox, doneDir] {
@@ -305,13 +303,9 @@ class BridgeWatcher {
     }
 
     func executeRequest(file: String, base: String) {
-        lock.lock(); activeTasks += 1; lock.unlock()
         Thread.detachNewThread { [weak self] in
             guard let self = self else { return }
-            autoreleasepool {
-                self.runAndReport(file: file, base: base)
-                self.lock.lock(); self.activeTasks -= 1; self.lock.unlock()
-            }
+            autoreleasepool { self.runAndReport(file: file, base: base) }
         }
     }
 
@@ -347,54 +341,78 @@ class BridgeWatcher {
         onLog(.bridge, "中继执行 [\(base)]: \(shortCmd)")
 
         let startTime = Date()
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/bin/bash")
-        proc.arguments = ["-c", cmd]
-        proc.currentDirectoryURL = URL(fileURLWithPath: cwd)
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        proc.standardOutput = outPipe
-        proc.standardError = errPipe
+        // posix_spawn + SETPGROUP: bash 自成进程组组长，超时可连根杀掉整棵进程树
+        var outFDs: [Int32] = [0, 0]
+        var errFDs: [Int32] = [0, 0]
+        pipe(&outFDs)
+        pipe(&errFDs)
+        let outRead = FileHandle(fileDescriptor: outFDs[0], closeOnDealloc: true)
+        let errRead = FileHandle(fileDescriptor: errFDs[0], closeOnDealloc: true)
 
-        var outData = Data()
-        var errData = Data()
-        let group = DispatchGroup()
-        group.enter()
-        DispatchQueue.global().async {
-            outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-            group.leave()
-        }
-        group.enter()
-        DispatchQueue.global().async {
-            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-            group.leave()
-        }
+        var attrs: posix_spawnattr_t? = nil
+        posix_spawnattr_init(&attrs)
+        posix_spawnattr_setpgroup(&attrs, 0)
+        posix_spawnattr_setflags(&attrs, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT))
+        var actions: posix_spawn_file_actions_t? = nil
+        posix_spawn_file_actions_init(&actions)
+        posix_spawn_file_actions_adddup2(&actions, outFDs[1], STDOUT_FILENO)
+        posix_spawn_file_actions_adddup2(&actions, errFDs[1], STDERR_FILENO)
+        posix_spawn_file_actions_addchdir_np(&actions, cwd)
+        var cArgs: [UnsafeMutablePointer<CChar>?] = [strdup("/bin/bash"), strdup("-c"), strdup(cmd), nil]
+        // envp 传 nil 在 macOS 上不会继承父进程环境，必须从 ProcessInfo 显式构造
+        let env = ProcessInfo.processInfo.environment
+        var cEnv: [UnsafeMutablePointer<CChar>?] = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        var pid = pid_t()
+        let spawnRc = posix_spawn(&pid, "/bin/bash", &actions, &attrs, &cArgs, &cEnv)
+        for a in cArgs { free(a) }
+        for e in cEnv { free(e) }
+        posix_spawnattr_destroy(&attrs)
+        posix_spawn_file_actions_destroy(&actions)
+        close(outFDs[1])
+        close(errFDs[1])
 
-        var timedOut = false
-        do {
-            try proc.run()
-        } catch {
+        guard spawnRc == 0 else {
+            close(outFDs[0]); close(errFDs[0])
             writeResult(base: base, dict: [
-                "exit_code": -1, "stdout": "", "stderr": "启动失败: \(error.localizedDescription)",
+                "exit_code": -1, "stdout": "", "stderr": "启动失败: posix_spawn rc=\(spawnRc)",
                 "duration_sec": 0, "timed_out": false
             ])
             onLog(.warning, "中继 [\(base)] 启动失败")
             return
         }
 
-        // timeout watchdog
+        var outData = Data()
+        var errData = Data()
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global().async {
+            outData = outRead.readDataToEndOfFile()
+            group.leave()
+        }
+        group.enter()
+        DispatchQueue.global().async {
+            errData = errRead.readDataToEndOfFile()
+            group.leave()
+        }
+
+        // timeout watchdog: waitpid 轮询，超时先 SIGTERM 整组，2 秒后 SIGKILL 整组
+        var timedOut = false
+        var status = Int32(0)
         let deadline = startTime.addingTimeInterval(timeout)
-        var finished = false
-        while !finished {
-            if !proc.isRunning { finished = true; break }
+        while true {
+            if waitpid(pid, &status, WNOHANG) != 0 { break }
             if Date() > deadline {
                 timedOut = true
-                proc.terminate()
+                kill(-pid, SIGTERM)
                 Thread.sleep(forTimeInterval: 2)
-                if proc.isRunning {
-                    kill(proc.processIdentifier, SIGKILL)
+                if waitpid(pid, &status, WNOHANG) == 0 {
+                    kill(-pid, SIGKILL)
+                    for _ in 0..<30 {
+                        if waitpid(pid, &status, WNOHANG) != 0 { break }
+                        Thread.sleep(forTimeInterval: 0.1)
+                    }
                 }
-                finished = true
+                break
             }
             Thread.sleep(forTimeInterval: 0.2)
         }
@@ -407,16 +425,22 @@ class BridgeWatcher {
         if outStr.count > maxLen { outStr = String(outStr.suffix(maxLen)) + "\n[stdout 截断到末尾64KB]" }
         if errStr.count > maxLen { errStr = String(errStr.suffix(maxLen)) + "\n[stderr 截断到末尾64KB]" }
 
-        let exitCode = proc.terminationStatus
+        // WIFEXITED/WEXITSTATUS 手工展开；被信号杀死按 bash 惯例 128+sig
+        let exitCode: Int
+        if (status & 0x7f) == 0 {
+            exitCode = Int((status >> 8) & 0xff)
+        } else {
+            exitCode = 128 + Int(status & 0x7f)
+        }
         writeResult(base: base, dict: [
-            "exit_code": Int(exitCode),
+            "exit_code": exitCode,
             "stdout": outStr,
             "stderr": errStr,
             "duration_sec": round(duration * 100) / 100,
             "timed_out": timedOut
         ])
-        let status = timedOut ? "超时" : "exit=\(exitCode)"
-        onLog(.bridge, "中继完成 [\(base)] \(status) \(Int(duration))s")
+        let statusText = timedOut ? "超时" : "exit=\(exitCode)"
+        onLog(.bridge, "中继完成 [\(base)] \(statusText) \(Int(duration))s")
     }
 
     func writeResult(base: String, dict: [String: Any]) {

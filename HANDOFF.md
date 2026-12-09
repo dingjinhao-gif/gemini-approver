@@ -137,3 +137,12 @@ gh release create v1.2 /tmp/GeminiApprover-1.2.dmg --title "v1.2" --notes "全�
 - **bug**: 中继开关关掉再打开不生效——`bridge.start()` 的 guard(`thread 仍存活则 return`）在 `runningFlag = true` 之前执行，旧线程存活时提前返回，flag 永远 false。修复：flag 赋值移到 guard 之前。
 - 端到端演练通过（协议格式 proto-test：exit_code/stdout/cwd/git 输出全对）。中继协议已嵌入 `~/code/custo/AGENTS.md` 与 `~/qishui_work/HANDOFF_LATEST.md`(custo 的 AGENTS.md 是 untracked 本地文件，未提交属正常）。
 - 教训：gh 上传中文名 dmg 会被清洗成 `Gemini.-x.x.x.dmg`，需额外上传 ASCII 命名副本。
+
+## 2026-12-09 v1.3.2 中继进程组击杀 + fd 泄漏修复
+
+- **审查发现两个问题并修复**（均为 v1.3.0 引入）:
+  1. 超时只杀 bash 不杀子进程树 → 改用 `posix_spawn` + `POSIX_SPAWN_SETPGROUP`,bash 自成进程组，超时 `kill(-pid, SIGTERM/SIGKILL)` 整组连根杀。被信号杀死时 exit_code 按 bash 惯例报 128+sig（如 SIGTERM=143)。
+  2. **并发请求的 fd 竞争**：同一扫描轮的两个请求在各自线程并发 spawn，后 spawn 的子进程会继承前一个尚未关闭的管道写端 → 快命令的 stdout EOF 被慢命令拖住（实测 echo 耗时 3s)。加 `POSIX_SPAWN_CLOEXEC_DEFAULT` 修复（注意：该 flag 必须在 file actions 里显式 dup2 stdout/stderr，否则连标准 fd 都会被关）。
+- **posix_spawn 在 Swift 的坑**:`posix_spawnattr_t` 是不透明指针，须 `var attrs: posix_spawnattr_t? = nil` 再 init;`envp` 传 nil **不继承**父进程环境（裸 PATH、空 HOME)，必须用 `ProcessInfo.processInfo.environment` 显式构造 `_NSGetEnviron` 在 Swift 不可用。
+- 删掉了死代码 activeTasks/lock。
+- 验证：并发快命令 0.21s（不再被拖）、进程树超时连根杀 NO_ORPHANS、exit 143 正确。
