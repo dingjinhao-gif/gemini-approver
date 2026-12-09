@@ -496,6 +496,13 @@ class AppState: ObservableObject {
     let logPath = NSHomeDirectory() + "/gemini-approver/app.log"
     var powerAssertion: IOPMAssertionID = 0
 
+    @Published var showInDock = UserDefaults.standard.object(forKey: "showInDock") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(showInDock, forKey: "showInDock")
+            NSApp.setActivationPolicy(showInDock ? .regular : .accessory)
+        }
+    }
+
     @Published var bridgeOn = true {
         didSet {
             if bridgeOn {
@@ -912,6 +919,26 @@ struct ContentView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
+
+            Divider()
+                .padding(.horizontal, 14)
+
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("在 Dock 中显示图标")
+                        .font(.system(size: 13, weight: .medium))
+                    Text("关闭后只保留菜单栏图标；重开窗口可点菜单栏图标或从启动台再点一次")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                Toggle("", isOn: $state.showInDock)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
         }
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -1021,7 +1048,30 @@ struct MenuBarPopoverView: View {
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
                         .monospacedDigit()
+                    Spacer()
+                    Button("重置") { state.clickCount = 0 }
+                        .controlSize(.mini)
+                        .buttonStyle(.borderless)
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary)
                 }
+            }
+
+            if !state.trusted {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10))
+                        .foregroundColor(.orange)
+                    Text("未授权辅助功能，无法自动批准")
+                        .font(.system(size: 11))
+                        .foregroundColor(.orange)
+                    Spacer()
+                    Button("去授权") { state.requestAccessibilityPermission() }
+                        .controlSize(.mini)
+                        .font(.system(size: 10))
+                }
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.12)))
             }
 
             Divider()
@@ -1053,6 +1103,26 @@ struct MenuBarPopoverView: View {
                     .controlSize(.mini)
             }
 
+            HStack {
+                Text("命令文件中继")
+                    .font(.system(size: 12))
+                Spacer()
+                Toggle("", isOn: $state.bridgeOn)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+            }
+
+            HStack {
+                Text("在 Dock 显示图标")
+                    .font(.system(size: 12))
+                Spacer()
+                Toggle("", isOn: $state.showInDock)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+            }
+
             Divider()
 
             // Actions
@@ -1065,6 +1135,42 @@ struct MenuBarPopoverView: View {
                     state.toggleRunning()
                 }
 
+                popoverActionRow(title: "复制中继协议说明", icon: "doc.on.doc") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(bridgeProtocolText(), forType: .string)
+                    state.appendLog(.system, "中继协议说明已复制到剪贴板")
+                }
+
+                HStack(spacing: 4) {
+                    Button(action: { state.openLogFile() }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "doc.text")
+                                .font(.system(size: 10))
+                            Text("日志文件")
+                                .font(.system(size: 11))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.05)))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button(action: { state.clearLogs() }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "trash")
+                                .font(.system(size: 10))
+                            Text("清空日志")
+                                .font(.system(size: 11))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.05)))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(state.logEntries.isEmpty)
+                    .opacity(state.logEntries.isEmpty ? 0.45 : 1.0)
+                }
+
                 popoverActionRow(title: "打开主窗口", icon: "macwindow") {
                     onOpenMainWindow()
                 }
@@ -1075,7 +1181,7 @@ struct MenuBarPopoverView: View {
             }
         }
         .padding(14)
-        .frame(width: 240)
+        .frame(width: 252)
     }
 
     private func popoverActionRow(title: String, icon: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
@@ -1109,6 +1215,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var statusObserver: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(state.showInDock ? .regular : .accessory)
         setupMainWindow()
         setupMenuBar()
         statusObserver = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in

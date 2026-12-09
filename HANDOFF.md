@@ -146,3 +146,9 @@ gh release create v1.2 /tmp/GeminiApprover-1.2.dmg --title "v1.2" --notes "全�
 - **posix_spawn 在 Swift 的坑**:`posix_spawnattr_t` 是不透明指针，须 `var attrs: posix_spawnattr_t? = nil` 再 init;`envp` 传 nil **不继承**父进程环境（裸 PATH、空 HOME)，必须用 `ProcessInfo.processInfo.environment` 显式构造 `_NSGetEnviron` 在 Swift 不可用。
 - 删掉了死代码 activeTasks/lock。
 - 验证：并发快命令 0.21s（不再被拖）、进程树超时连根杀 NO_ORPHANS、exit 143 正确。
+
+## 2026-12-09 v1.4.0 浮窗功能对齐 + Dock 图标隐藏
+
+- 菜单栏浮窗补齐主窗口全部控制项：中继开关、复制协议、重置计数、日志文件/清空、未授权警告行+去授权按钮。
+- 新增「在 Dock 中显示图标」开关（主窗口+浮窗都有，UserDefaults `showInDock` 持久化，默认开）：关掉后 `NSApp.setActivationPolicy(.accessory)`,Dock/Cmd-Tab 不再占位，只留菜单栏图标。重开窗口途径：菜单栏图标→打开主窗口，或 Launchpad/Finder 再点一次 App(applicationShouldHandleReopen 会拉窗）。
+- 注意：菜单栏图标可能被刘海挤掉（本机 14 寸 MBP 实测，系统把放不下的图标乱停放在 x=80/134/591 等垃圾坐标，截图里中间"空白"其实是刘海遮挡区，截图会渲染被遮像素造成有空位的错觉）。排查方法：扫各进程 AXExtrasMenuBar 的 AXPosition,x<856(刘海右缘)的基本不可见。

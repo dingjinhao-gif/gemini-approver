@@ -16,8 +16,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleName</key><string>Gemini批准助手</string>
     <key>CFBundleDisplayName</key><string>Gemini批准助手</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
-    <key>CFBundleVersion</key><string>1.3.2</string>
-    <key>CFBundleShortVersionString</key><string>1.3.2</string>
+    <key>CFBundleVersion</key><string>1.4.0</string>
+    <key>CFBundleShortVersionString</key><string>1.4.0</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleIconName</key><string>AppIcon</string>
@@ -31,5 +31,5 @@ rm -rf /tmp/approver_dmg && mkdir -p /tmp/approver_dmg
 cp -R "$APP" /tmp/approver_dmg/
 ln -s /Applications /tmp/approver_dmg/Applications
 cp 使用说明.txt /tmp/approver_dmg/ 2>/dev/null || true
-hdiutil create -volname "Gemini批准助手" -srcfolder /tmp/approver_dmg -ov -format UDZO "Gemini批准助手-1.3.2.dmg"
-echo "dmg built: $(pwd)/Gemini批准助手-1.3.2.dmg"
+hdiutil create -volname "Gemini批准助手" -srcfolder /tmp/approver_dmg -ov -format UDZO "Gemini批准助手-1.4.0.dmg"
+echo "dmg built: $(pwd)/Gemini批准助手-1.4.0.dmg"
