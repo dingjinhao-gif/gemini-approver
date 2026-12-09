@@ -266,9 +266,9 @@ class BridgeWatcher {
     }
 
     func start() {
-        guard thread == nil || !(thread!.isExecuting) else { return }
         runningFlag = true
         ensureDirs()
+        guard thread == nil || !(thread!.isExecuting) else { return }
         thread = Thread { [weak self] in
             guard let self = self else { return }
             while !Thread.current.isCancelled {
