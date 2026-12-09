@@ -131,3 +131,9 @@ git push origin main                                      # 推送 v1.2 到 GitH
 cp Gemini批准助手-1.2.dmg /tmp/GeminiApprover-1.2.dmg
 gh release create v1.2 /tmp/GeminiApprover-1.2.dmg --title "v1.2" --notes "全新原生 macOS 界面与菜单栏浮窗，新增后台切换开关，修复双倍计数"
 ```
+
+## 2026-12-09 v1.3.1 中继重启修复
+
+- **bug**: 中继开关关掉再打开不生效——`bridge.start()` 的 guard(`thread 仍存活则 return`）在 `runningFlag = true` 之前执行，旧线程存活时提前返回，flag 永远 false。修复：flag 赋值移到 guard 之前。
+- 端到端演练通过（协议格式 proto-test：exit_code/stdout/cwd/git 输出全对）。中继协议已嵌入 `~/code/custo/AGENTS.md` 与 `~/qishui_work/HANDOFF_LATEST.md`(custo 的 AGENTS.md 是 untracked 本地文件，未提交属正常）。
+- 教训：gh 上传中文名 dmg 会被清洗成 `Gemini.-x.x.x.dmg`，需额外上传 ASCII 命名副本。
