@@ -39,6 +39,12 @@ macOS 原生轻量级小工具，配合 macOS 版 Gemini（`com.google.GeminiMac
 2. 打开「Gemini批准助手」开关。
 3. 回到窗口，状态显示「已授权」后点击「开始」（或直接按 `Return` 键）。
 
+## v1.3 新增：命令文件中继
+
+Gemini 沙箱执行不了的本机命令（git push、签名、写 ~/Applications 等），
+可通过 `~/gemini-bridge/inbox` 写 JSON 请求由本机代办，结果写回 outbox。
+协议详见 [BRIDGE.md](BRIDGE.md)，App 内有一键复制协议说明的按钮。
+
 ## 原理与使用边界
 
 - **基于 macOS Accessibility API（`AXUIElement`）**：通过系统无障碍接口识别「允许」按钮并执行 `AXPress`，不联网、不上传数据。

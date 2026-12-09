@@ -32,6 +32,7 @@ enum LogKind {
     case background
     case warning
     case system
+    case bridge
 
     var color: Color {
         switch self {
@@ -39,6 +40,7 @@ enum LogKind {
         case .background: return Color(NSColor.systemBlue)
         case .warning: return Color(NSColor.systemOrange)
         case .system: return Color(NSColor.secondaryLabelColor)
+        case .bridge: return Color(NSColor.systemPurple)
         }
     }
 }
@@ -240,6 +242,212 @@ func appVersionString() -> String {
     return v ?? "?"
 }
 
+
+// MARK: - Command bridge (file relay)
+
+/// 文件中继：Gemini 沙箱无法执行的命令，写入 ~/gemini-bridge/inbox/*.request.json，
+/// 这里执行后把结果写到 outbox/*.result.json，Gemini 自行读取。
+class BridgeWatcher {
+    let root = NSHomeDirectory() + "/gemini-bridge"
+    var inbox: String { root + "/inbox" }
+    var outbox: String { root + "/outbox" }
+    var doneDir: String { root + "/done" }
+    var onLog: (LogKind, String) -> Void = { _, _ in }
+    private var thread: Thread?
+    private var runningFlag = false
+    private let fm = FileManager.default
+    private let lock = NSLock()
+    private var activeTasks = 0
+
+    func ensureDirs() {
+        for d in [inbox, outbox, doneDir] {
+            try? fm.createDirectory(atPath: d, withIntermediateDirectories: true)
+        }
+    }
+
+    func start() {
+        guard thread == nil || !(thread!.isExecuting) else { return }
+        runningFlag = true
+        ensureDirs()
+        thread = Thread { [weak self] in
+            guard let self = self else { return }
+            while !Thread.current.isCancelled {
+                if self.runningFlag {
+                    autoreleasepool { self.scanOnce() }
+                }
+                Thread.sleep(forTimeInterval: 1.5)
+            }
+        }
+        thread?.stackSize = 1 << 20
+        thread?.start()
+        onLog(.bridge, "命令中继已启动，监听 " + inbox)
+    }
+
+    func stop() {
+        runningFlag = false
+        onLog(.bridge, "命令中继已停止")
+    }
+
+    func isActive() -> Bool { runningFlag }
+
+    func scanOnce() {
+        guard let files = try? fm.contentsOfDirectory(atPath: inbox) else { return }
+        for f in files where f.hasSuffix(".request.json") {
+            let src = inbox + "/" + f
+            // claim: move to done first to avoid double execution
+            let dst = doneDir + "/" + f
+            try? fm.removeItem(atPath: dst)
+            do {
+                try fm.moveItem(atPath: src, toPath: dst)
+            } catch { continue }
+            executeRequest(file: dst, base: String(f.dropLast(".request.json".count)))
+        }
+    }
+
+    func executeRequest(file: String, base: String) {
+        lock.lock(); activeTasks += 1; lock.unlock()
+        Thread.detachNewThread { [weak self] in
+            guard let self = self else { return }
+            autoreleasepool {
+                self.runAndReport(file: file, base: base)
+                self.lock.lock(); self.activeTasks -= 1; self.lock.unlock()
+            }
+        }
+    }
+
+    private func jsonEscapeDict(_ dict: [String: Any]) -> Data? {
+        try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted])
+    }
+
+    func runAndReport(file: String, base: String) {
+        var cmd = ""
+        var cwd = NSHomeDirectory()
+        var timeout: Double = 300
+        var parseError: String?
+        if let data = fm.contents(atPath: file),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            cmd = obj["cmd"] as? String ?? ""
+            if let c = obj["cwd"] as? String, !c.isEmpty { cwd = c }
+            if let t = obj["timeout"] as? Double, t > 0 { timeout = min(t, 3600) }
+            if let t = obj["timeout"] as? Int, t > 0 { timeout = min(Double(t), 3600) }
+        } else {
+            parseError = "请求文件不是合法 JSON"
+        }
+        if cmd.isEmpty && parseError == nil { parseError = "缺少 cmd 字段" }
+
+        let shortCmd = cmd.count > 60 ? String(cmd.prefix(60)) + "…" : cmd
+        if let err = parseError {
+            onLog(.warning, "中继请求 \(base) 无效：\(err)")
+            writeResult(base: base, dict: [
+                "exit_code": -1, "stdout": "", "stderr": err,
+                "duration_sec": 0, "timed_out": false
+            ])
+            return
+        }
+        onLog(.bridge, "中继执行 [\(base)]: \(shortCmd)")
+
+        let startTime = Date()
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/bash")
+        proc.arguments = ["-c", cmd]
+        proc.currentDirectoryURL = URL(fileURLWithPath: cwd)
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+
+        var outData = Data()
+        var errData = Data()
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global().async {
+            outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        group.enter()
+        DispatchQueue.global().async {
+            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+
+        var timedOut = false
+        do {
+            try proc.run()
+        } catch {
+            writeResult(base: base, dict: [
+                "exit_code": -1, "stdout": "", "stderr": "启动失败: \(error.localizedDescription)",
+                "duration_sec": 0, "timed_out": false
+            ])
+            onLog(.warning, "中继 [\(base)] 启动失败")
+            return
+        }
+
+        // timeout watchdog
+        let deadline = startTime.addingTimeInterval(timeout)
+        var finished = false
+        while !finished {
+            if !proc.isRunning { finished = true; break }
+            if Date() > deadline {
+                timedOut = true
+                proc.terminate()
+                Thread.sleep(forTimeInterval: 2)
+                if proc.isRunning {
+                    kill(proc.processIdentifier, SIGKILL)
+                }
+                finished = true
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        _ = group.wait(timeout: .now() + 5)
+
+        let duration = Date().timeIntervalSince(startTime)
+        let maxLen = 65536
+        var outStr = String(data: outData, encoding: .utf8) ?? ""
+        var errStr = String(data: errData, encoding: .utf8) ?? ""
+        if outStr.count > maxLen { outStr = String(outStr.suffix(maxLen)) + "\n[stdout 截断到末尾64KB]" }
+        if errStr.count > maxLen { errStr = String(errStr.suffix(maxLen)) + "\n[stderr 截断到末尾64KB]" }
+
+        let exitCode = proc.terminationStatus
+        writeResult(base: base, dict: [
+            "exit_code": Int(exitCode),
+            "stdout": outStr,
+            "stderr": errStr,
+            "duration_sec": round(duration * 100) / 100,
+            "timed_out": timedOut
+        ])
+        let status = timedOut ? "超时" : "exit=\(exitCode)"
+        onLog(.bridge, "中继完成 [\(base)] \(status) \(Int(duration))s")
+    }
+
+    func writeResult(base: String, dict: [String: Any]) {
+        guard let data = jsonEscapeDict(dict) else { return }
+        let tmp = outbox + "/" + base + ".result.json.tmp"
+        let final = outbox + "/" + base + ".result.json"
+        fm.createFile(atPath: tmp, contents: data)
+        try? fm.removeItem(atPath: final)
+        try? fm.moveItem(atPath: tmp, toPath: final)
+    }
+}
+
+/// 复制给 Gemini 对话的中继协议说明
+func bridgeProtocolText() -> String {
+    return """
+## 终端命令文件中继协议（本机已运行「Gemini批准助手」中继服务）
+
+你无法直接在本机终端执行的命令（涉及钥匙串、~/Applications、系统签名、git push 等受限操作），
+不要叫用户手动跑，改用文件中继：
+
+1. 写请求文件到 ~/gemini-bridge/inbox/，文件名 <对话标识>-<三位递增序号>.request.json
+   （如 qishui-001.request.json）。必须先写同名 .tmp 文件再 mv 改名，保证原子写入。内容：
+   {"cmd": "完整 shell 命令（可加 && 串联）", "cwd": "可选工作目录，默认用户主目录", "timeout": 可选秒数，默认300，最大3600}
+2. 中继服务约 1.5 秒内受理，执行完毕把结果写到 ~/gemini-bridge/outbox/<同名>.result.json：
+   {"exit_code": 进程退出码, "stdout": "标准输出", "stderr": "标准错误", "duration_sec": 耗时, "timed_out": 是否超时}
+   stdout/stderr 超长时各截断保留末尾 64KB。
+3. 写入后自行轮询读取 result 文件（小命令几秒，打包类几分钟，按 timeout 上限等），拿到结果继续工作。
+4. 执行无黑名单，命令按原样跑，写命令前自己审慎检查路径和破坏性操作。
+"""
+}
+
 // MARK: - UI state
 
 class AppState: ObservableObject {
@@ -259,9 +467,21 @@ class AppState: ObservableObject {
     @Published var powerAssertionOn = false
 
     let core = ApproverCore()
+    let bridge = BridgeWatcher()
     var thread: Thread?
     let logPath = NSHomeDirectory() + "/gemini-approver/app.log"
     var powerAssertion: IOPMAssertionID = 0
+
+    @Published var bridgeOn = true {
+        didSet {
+            if bridgeOn {
+                bridge.start()
+            } else {
+                bridge.stop()
+            }
+            appendLog(.system, bridgeOn ? "已开启命令文件中继" : "已关闭命令文件中继")
+        }
+    }
 
     private let uiTimeFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -277,6 +497,10 @@ class AppState: ObservableObject {
 
     init() {
         core.autoSwitchBackground = autoSwitchBackground
+        bridge.onLog = { [weak self] kind, msg in
+            self?.appendLog(kind, msg)
+        }
+        if bridgeOn { bridge.start() }
         core.onApprove = { [weak self] count in
             DispatchQueue.main.async {
                 self?.clickCount += count
@@ -466,7 +690,7 @@ struct ContentView: View {
             logCard
         }
         .padding(16)
-        .frame(width: 460, height: 530)
+        .frame(width: 460, height: 640)
         .background(Color(NSColor.windowBackgroundColor))
         .onReceive(timer) { _ in state.refreshEnvironment() }
         .onAppear { state.refreshEnvironment() }
@@ -619,6 +843,48 @@ struct ContentView: View {
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.small)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+
+            Divider()
+                .padding(.horizontal, 14)
+
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("命令文件中继")
+                        .font(.system(size: 13, weight: .medium))
+                    Text("执行 ~/gemini-bridge/inbox 中 Gemini 写入的命令")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                Toggle("", isOn: $state.bridgeOn)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+
+            Divider()
+                .padding(.horizontal, 14)
+
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("中继协议说明")
+                        .font(.system(size: 13, weight: .medium))
+                    Text("复制后粘贴给 Gemini 对话即可启用中继")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                Button("复制") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(bridgeProtocolText(), forType: .string)
+                    state.appendLog(.system, "中继协议说明已复制到剪贴板")
+                }
+                .controlSize(.small)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 11)

@@ -1,6 +1,6 @@
 # Gemini 批准助手 — 交接文档
 
-最后更新：2026-12-08（v1.2.1 已发布：应用图标 + 动态版本号）
+最后更新：2026-12-09（v1.3.0 已发布：命令文件中继）
 
 ## 这是什么
 
@@ -40,9 +40,9 @@ macOS 菜单级小工具：监视 Gemini.app（bundle id `com.google.GeminiMacOS
 ## 关键位置
 
 - GitHub 仓库（公开）：`dingjinhao-gif/gemini-approver`
-  - 当前线上最新 Release：v1.2.1（`GeminiApprover-1.2.1.dmg`，含应用图标）
+  - 当前线上最新 Release：v1.3.0（`GeminiApprover-1.3.0.dmg`）
 - 本机仓库根：`~/gemini-approver/`（本地 `main` 领先 `origin/main`）
-- 本机已安装 App：`~/Applications/Gemini批准助手.app`（当前为 v1.2.1，含图标）
+- 本机已安装 App：`~/Applications/Gemini批准助手.app`（当前为 v1.3.0，含命令中继）
 - App 运行日志：`~/gemini-approver/app.log`
 - 源码单文件：`app-src/GeminiApprover.swift`（SwiftUI App + 菜单栏浮窗，含全部监视逻辑）
 - 界面截图目录：`docs/screenshots/`（4 张 Retina PNG）
@@ -76,6 +76,20 @@ macOS 菜单级小工具：监视 Gemini.app（bundle id `com.google.GeminiMacOS
 - 本机授权过程遗留知识：tccutil reset 后，系统设置里开关可能显示开但实际无效，
   需要关→开重新打一次，然后**重启 App** 才生效。本机已完成授权，只要继续用同一证书签名就不用再动。
 - 接收分享的机器：每台首次都要手动授权一次 + 右键「打开」（未公证）。
+
+## 命令文件中继（v1.3.0）
+
+- 用途：Gemini 沙箱执行不了的操作（钥匙串/~/Applications/git push 等），经文件中继由本机代办，
+  用户明确指定**无黑名单、说什么执行什么**，审计靠 ~/gemini-bridge/done/ 归档 + app.log。
+- 协议全文在仓库 `BRIDGE.md`；App 设置卡有「中继协议说明」复制按钮，粘贴给 Gemini 对话即启用。
+- 实现要点（`BridgeWatcher`）：
+  - 独立线程 1.5s 轮询 inbox，先 move 到 done/ 再执行（claim 语义防重跑）；
+  - 每条命令独立线程并行执行，Process + 双管道异步读取防 pipe 死锁；
+  - 超时默认 300s 上限 3600s，先 terminate 再 SIGKILL；结果原子写入 outbox；
+  - stdout/stderr 截断保留末尾 64KB。
+- 与「开始/暂停」解耦：中继由独立开关控制、App 启动即激活（即使未开启自动批准）。
+- 已实测：exit_code/stdout/stderr/cwd/timeout(3s kill sleep30)/归档全通过。
+- 注意：~/gemini-bridge 不在仓库内，是运行目录；清理 done/ 归档可定期手动删。
 
 ## 锁屏边界（v1.1 的解决方案）
 
