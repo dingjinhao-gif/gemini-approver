@@ -38,7 +38,7 @@
   - 主窗口与菜单栏浮窗均内置「复制中继协议说明」按钮，一键粘贴给 Gemini 对话即可启用（与 [BRIDGE.md](BRIDGE.md) 同步）。
 - **UI 自动化工具 `axtool`（v1.5.0）**：
   - 中继执行命令作为批准助手子进程，天然继承 macOS 辅助功能授权（`AXIsProcessTrusted = true`）；
-  - 支持 `scan` / `click` / `clickxy` / `hover` / `type` / `key` / `drag`，其中 `click` 优先走 `AXPress` 不抢占用户焦点，失败自动回退坐标点击；
+  - 支持 `scan` / `click` / `clickxy` / `hover` / `type` / `key` / `drag`，其中`click`优先使用`AXPress`，坐标回退前会核实目标应用、窗口和元素。
   - 配合 `screencapture -x` 截屏与 `pbpaste`/`pbcopy` 剪贴板，可完成“扫描元素 → 悬停/点击 → 截屏确认”的完整 UI 自动化闭环。
 - **菜单栏全功能浮窗 + 可隐藏 Dock 图标（v1.4.0）**：
   - 关闭主窗口不退出程序，顶部菜单栏浮窗已与主窗口功能全面对齐（计数重置、未授权提醒、4 项核心开关、复制协议说明、打开/清空日志、唤起主窗口与退出）；
@@ -62,8 +62,8 @@ Gemini 轮询读取 <── ~/gemini-bridge/outbox/<名>.result.json <─┘
 
 | 命令 | 用途 |
 | --- | --- |
-| `axtool scan --bundle <bundleId> [--depth N] [--all]` | 输出界面元素 JSON（坐标/尺寸/描述，`--all` 包含静态文本与图片） |
-| `axtool click --bundle <bundleId> --match "文字" [--index N]` | 匹配元素并优先 `AXPress` 点击（不抢焦点），失败回退坐标 |
+| `axtool scan --bundle <bundleId> [--depth N] [--all] [--output PATH]` | 输出界面元素JSON。`--all`包含静态文本与图片，`--output PATH`将完整结果保存到指定文件 |
+| `axtool click --bundle <bundleId> --match "文字" [--index N] [--exact]` | 点击匹配项，索引从0开始。坐标回退前会核实目标 |
 | `axtool clickxy <x> <y>` / `axtool hover <x> <y>` | 坐标点击 / 鼠标悬停（触发悬停态按钮如下载图标） |
 | `axtool type "文本"` / `axtool key <键名> [--cmd] [--shift]` | Unicode 逐字符输入 / 特殊键与组合快捷键 |
 | `axtool drag <x1> <y1> <x2> <y2>` | 拖拽操作 |

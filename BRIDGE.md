@@ -26,12 +26,11 @@
 ## UI 自动化扩展（axtool，中继命令继承辅助功能权限）
 
 中继执行的命令自动继承本机的辅助功能授权，可操控任意 App 的界面。
-工具位于 ~/gemini-approver/bin/axtool，用法：
+从仓库目录可通过`./bin/axtool`调用工具。扫描或按名称点击时，可用`--pid N`代替`--bundle <bundleId>`来选择应用。
 
-- 扫描界面元素：`axtool scan --bundle <bundleId> [--depth N] [--all]`
-  输出 JSON 数组（role/desc/title/value/坐标/尺寸）。--all 包含静态文本和图片（可读界面文字内容）
-- 点击元素：`axtool click --bundle <bundleId> --match "文字" [--index N]`
-  匹配 desc/title/value，点第一个（或第 N 个）中心位置
+- 使用`axtool scan --bundle <bundleId> [--depth N] [--all] [--output PATH]`扫描界面元素。默认输出JSON数组，`--all`包含静态文本和图片。
+  使用`--output PATH`会将完整结果写入指定文件，标准输出只返回文件路径和元素数，避免长结果被中继截断。
+- 使用`axtool click --bundle <bundleId> --match "文字" [--index N] [--exact]`按描述、标题或值匹配元素，索引从0开始。优先向匹配到的元素发送AXPress。坐标回退需要核实前台应用、窗口和命中的元素。
 - 坐标点击：`axtool clickxy x y`（scan 输出里有坐标）
 - 悬停：`axtool hover x y`（用于触发悬停才显示的按钮，如图片下载按钮）
 - 键盘输入：`axtool type "文本"`；特殊键 `axtool key return|tab|esc|delete|space|up|down|left|right [--cmd] [--shift]`

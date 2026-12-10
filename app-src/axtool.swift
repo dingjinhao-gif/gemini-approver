@@ -1,278 +1,423 @@
 import Cocoa
 
-// axtool — 通用 UI 自动化助手(经命令中继运行,继承批准助手的辅助功能权限)
-// 用法:
-//   axtool scan  (--pid N | --bundle id) [--depth N] [--all]     扫描交互元素,输出 JSON
-//   axtool click (--pid N | --bundle id) --match "文字" [--index N] 点击匹配元素
-//   axtool clickxy x y                                             按屏幕坐标点击
-
-struct El {
-    var role: String, desc: String, title: String, value: String
-    var x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat
+enum ToolError: Error {
+    case usage(String)
+    case failure(String, details: [String: Any] = [:], stdout: Bool = false)
 }
 
-func axStr(_ el: AXUIElement, _ attr: String) -> String {
-    var ref: CFTypeRef?
-    AXUIElementCopyAttributeValue(el, attr as CFString, &ref)
-    return (ref as? String) ?? ""
-}
+struct Options {
+    var values: [String: String] = [:]
+    var flags: Set<String> = []
 
-func findTarget() -> AXUIElement? {
-    var pidV: pid_t?
-    var bundle: String?
-    var args = CommandLine.arguments
-    for i in 0..<args.count {
-        if args[i] == "--pid", i+1 < args.count { pidV = pid_t(args[i+1]) }
-        if args[i] == "--bundle", i+1 < args.count { bundle = args[i+1] }
-    }
-    if let p = pidV { return AXUIElementCreateApplication(p) }
-    if let b = bundle {
-        for app in NSWorkspace.shared.runningApplications where app.bundleIdentifier == b {
-            return AXUIElementCreateApplication(app.processIdentifier)
+    init(_ args: [String], values allowedValues: Set<String> = [], flags allowedFlags: Set<String> = []) throws {
+        var arguments = args.makeIterator()
+        while let option = arguments.next() {
+            if allowedValues.contains(option) {
+                guard values[option] == nil, let value = arguments.next() else {
+                    throw ToolError.usage("expected one value for \(option)")
+                }
+                values[option] = value
+            } else if allowedFlags.contains(option) {
+                guard flags.insert(option).inserted else {
+                    throw ToolError.usage("duplicate option: \(option)")
+                }
+            } else {
+                throw ToolError.usage("unknown option: \(option)")
+            }
         }
     }
-    return nil
+
+    func nonnegativeInt(_ name: String, default defaultValue: Int) throws -> Int {
+        guard let text = values[name] else { return defaultValue }
+        guard let value = Int(text), value >= 0 else {
+            throw ToolError.usage("\(name) must be a nonnegative integer")
+        }
+        return value
+    }
+
+    func target() throws -> AXUIElement {
+        switch (values["--pid"], values["--bundle"]) {
+        case (let text?, nil):
+            guard let pid = pid_t(text), pid > 0 else {
+                throw ToolError.usage("--pid must be a positive process ID")
+            }
+            return AXUIElementCreateApplication(pid)
+        case (nil, let bundle?) where !bundle.isEmpty:
+            guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first else {
+                throw ToolError.failure("target app is not running", details: ["bundle": bundle])
+            }
+            return AXUIElementCreateApplication(app.processIdentifier)
+        default:
+            throw ToolError.usage("specify exactly one of --pid or --bundle")
+        }
+    }
 }
 
-func argVal(_ name: String) -> String? {
-    let args = CommandLine.arguments
-    for i in 0..<args.count where args[i] == name && i+1 < args.count { return args[i+1] }
-    return nil
+struct ElementInfo {
+    let role: String
+    let desc: String
+    let title: String
+    let value: String
+    let position: CGPoint?
+    let size: CGSize
+
+    var json: [String: Any] {
+        [
+            "role": role, "desc": desc, "title": title, "value": value,
+            "x": integerCoordinate(position?.x ?? 0) ?? 0,
+            "y": integerCoordinate(position?.y ?? 0) ?? 0,
+            "w": integerCoordinate(size.width) ?? 0,
+            "h": integerCoordinate(size.height) ?? 0
+        ]
+    }
 }
 
-let interactiveRoles: Set<String> = [
+struct ScannedElement<Reference> {
+    let reference: Reference
+    let info: ElementInfo
+}
+
+func matchingElements<Reference>(
+    _ elements: [ScannedElement<Reference>], text: String, exact: Bool
+) -> [ScannedElement<Reference>] {
+    elements.filter { element in
+        let info = element.info
+        return [info.desc, info.title, info.value].contains { field in
+            exact ? field == text : field.contains(text)
+        }
+    }
+}
+
+private let interactiveRoles: Set<String> = [
     "AXButton", "AXCheckBox", "AXMenuItem", "AXLink", "AXTextField", "AXTextArea",
     "AXPopUpButton", "AXRadioButton", "AXTab", "AXMenuButton", "AXComboBox",
     "AXSlider", "AXIncrementor", "AXDisclosureTriangle", "AXSwitch", "AXMenuBarItem"
 ]
 
-var axEls: [AXUIElement] = []
+private func axAttribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else {
+        return nil
+    }
+    return value
+}
 
-func walk(_ el: AXUIElement, _ depth: Int, _ maxDepth: Int, _ includeAll: Bool, _ out: inout [El], _ budget: inout Int) {
-    if depth > maxDepth || budget <= 0 { return }
-    budget -= 1
-    let role = axStr(el, "AXRole")
-    if interactiveRoles.contains(role) || (includeAll && (role == "AXStaticText" || role == "AXImage")) {
-        var posRef: CFTypeRef?, sizeRef: CFTypeRef?
-        AXUIElementCopyAttributeValue(el, "AXPosition" as CFString, &posRef)
-        AXUIElementCopyAttributeValue(el, "AXSize" as CFString, &sizeRef)
-        var p = CGPoint.zero, s = CGSize.zero
-        if let pr = posRef { AXValueGetValue(pr as! AXValue, .cgPoint, &p) }
-        if let sr = sizeRef { AXValueGetValue(sr as! AXValue, .cgSize, &s) }
-        // 零尺寸元素跳过(未渲染),除非全量模式
-        if includeAll || s.width > 0 || s.height > 0 {
-            axEls.append(el)
-            out.append(El(role: role,
-                          desc: axStr(el, "AXDescription"),
-                          title: axStr(el, "AXTitle"),
-                          value: axStr(el, "AXValue"),
-                          x: p.x, y: p.y, w: s.width, h: s.height))
+private func axGeometry<Value>(_ element: AXUIElement, _ name: String, _ type: AXValueType, _ value: inout Value) -> Bool {
+    guard let raw = axAttribute(element, name), CFGetTypeID(raw) == AXValueGetTypeID() else {
+        return false
+    }
+    let geometry = raw as! AXValue
+    return withUnsafeMutablePointer(to: &value) { AXValueGetValue(geometry, type, $0) }
+}
+
+private func collect(_ target: AXUIElement, depth maxDepth: Int, all: Bool) throws -> [ScannedElement<AXUIElement>] {
+    var windowValue: CFTypeRef?
+    let error = AXUIElementCopyAttributeValue(target, kAXWindowsAttribute as CFString, &windowValue)
+    guard error == .success else {
+        throw ToolError.failure("cannot read AXWindows", details: ["ax_error": error.rawValue])
+    }
+    guard let windows = windowValue as? [AXUIElement] else {
+        throw ToolError.failure("AXWindows did not return an array of elements")
+    }
+
+    var pending = windows.reversed().map { (element: $0, depth: 0) }
+    var results: [ScannedElement<AXUIElement>] = []
+    var remaining = 4000
+    while remaining > 0, let entry = pending.popLast() {
+        remaining -= 1
+        let element = entry.element
+        let role = axAttribute(element, kAXRoleAttribute) as? String ?? ""
+        if interactiveRoles.contains(role) || (all && (role == "AXStaticText" || role == "AXImage")) {
+            var position = CGPoint.zero
+            var size = CGSize.zero
+            let hasPosition = axGeometry(element, kAXPositionAttribute, .cgPoint, &position)
+            _ = axGeometry(element, kAXSizeAttribute, .cgSize, &size)
+            if all || size.width > 0 || size.height > 0 {
+                let info = ElementInfo(
+                    role: role,
+                    desc: axAttribute(element, kAXDescriptionAttribute) as? String ?? "",
+                    title: axAttribute(element, kAXTitleAttribute) as? String ?? "",
+                    value: axAttribute(element, kAXValueAttribute) as? String ?? "",
+                    position: hasPosition ? position : nil,
+                    size: size
+                )
+                results.append(ScannedElement(reference: element, info: info))
+            }
+        }
+        if entry.depth < maxDepth, let children = axAttribute(element, kAXChildrenAttribute) as? [AXUIElement] {
+            pending.append(contentsOf: children.reversed().map { ($0, entry.depth + 1) })
         }
     }
-    var kidsRef: CFTypeRef?
-    AXUIElementCopyAttributeValue(el, "AXChildren" as CFString, &kidsRef)
-    if let kids = kidsRef as? [AXUIElement] {
-        for k in kids { walk(k, depth+1, maxDepth, includeAll, &out, &budget) }
+    return results
+}
+
+func jsonLine(_ value: Any) throws -> Data {
+    var data = try JSONSerialization.data(withJSONObject: value)
+    data.append(0x0A)
+    return data
+}
+
+func writeScanFile(_ elements: [[String: Any]], to url: URL) throws {
+    try jsonLine(elements).write(to: url, options: .atomic)
+}
+
+private func outputJSON(_ value: Any, to stream: FileHandle = .standardOutput) throws {
+    try stream.write(contentsOf: jsonLine(value))
+}
+
+func integerCoordinate(_ value: CGFloat) -> Int? {
+    Int(exactly: value.rounded(.towardZero))
+}
+
+private func coordinates(_ point: CGPoint) -> [Int]? {
+    guard let x = integerCoordinate(point.x), let y = integerCoordinate(point.y) else { return nil }
+    return [x, y]
+}
+
+func parsePoint(_ x: String, _ y: String) throws -> (point: CGPoint, coordinates: [Int]) {
+    guard let x = Double(x), let y = Double(y) else {
+        throw ToolError.usage("coordinates must be finite numbers")
+    }
+    let point = CGPoint(x: x, y: y)
+    guard let location = coordinates(point) else {
+        throw ToolError.usage("coordinates must be finite and in range")
+    }
+    return (point, location)
+}
+
+private func requireDisplay(at point: CGPoint) throws {
+    var count: UInt32 = 0
+    guard CGGetDisplaysWithPoint(point, 0, nil, &count) == .success, count > 0 else {
+        throw ToolError.failure("coordinates are outside the displays")
     }
 }
 
-func collect(_ target: AXUIElement, _ maxDepth: Int, _ includeAll: Bool) -> [El] {
-    axEls = []
-    var out: [El] = []
-    var budget = 4000
-    var winRef: CFTypeRef?
-    AXUIElementCopyAttributeValue(target, "AXWindows" as CFString, &winRef)
-    if let wins = winRef as? [AXUIElement] {
-        for w in wins { walk(w, 0, maxDepth, includeAll, &out, &budget) }
+private func requireEventAccess() throws {
+    guard CGPreflightPostEventAccess() else {
+        throw ToolError.failure("macOS did not grant permission to post input events")
     }
-    return out
 }
 
-func jsonEscape(_ s: String) -> String {
-    var r = s.replacingOccurrences(of: "\\", with: "\\\\")
-    r = r.replacingOccurrences(of: "\"", with: "\\\"")
-    r = r.replacingOccurrences(of: "\n", with: "\\n")
-    return r
-}
-
-func elJson(_ e: El) -> String {
-    return "{\"role\":\"\(jsonEscape(e.role))\",\"desc\":\"\(jsonEscape(e.desc))\",\"title\":\"\(jsonEscape(e.title))\",\"value\":\"\(jsonEscape(e.value))\",\"x\":\(Int(e.x)),\"y\":\(Int(e.y)),\"w\":\(Int(e.w)),\"h\":\(Int(e.h))}"
-}
-
-guard CommandLine.arguments.count > 1 else {
-    FileHandle.standardError.write("usage: axtool scan|click|clickxy ...\n".data(using: .utf8)!)
-    exit(2)
-}
-let cmd = CommandLine.arguments[1]
-
-if cmd == "clickxy" {
-    guard CommandLine.arguments.count > 3, let x = Double(CommandLine.arguments[2]), let y = Double(CommandLine.arguments[3]) else {
-        FileHandle.standardError.write("usage: axtool clickxy x y\n".data(using: .utf8)!)
-        exit(2)
+private func mouseEvent(_ type: CGEventType, at point: CGPoint) throws -> CGEvent {
+    guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left) else {
+        throw ToolError.failure("cannot create mouse event")
     }
-    let pt = CGPoint(x: x, y: y)
-    let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left)
-    let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left)
-    down?.post(tap: .cghidEventTap)
+    return event
+}
+
+private func keyEvents(_ key: CGKeyCode) throws -> (down: CGEvent, up: CGEvent) {
+    guard let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
+          let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false) else {
+        throw ToolError.failure("cannot create keyboard events")
+    }
+    return (down, up)
+}
+
+// 允许命中目标内部的普通标签或图像，遇到其他可交互元素则拒绝回退。
+private func hitMatchesTarget(_ target: AXUIElement, at point: CGPoint, pid: pid_t) -> Bool {
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
+    var hit: AXUIElement?
+    let result = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit)
+    guard result == .success, var current = hit else { return false }
+    var hitPID: pid_t = 0
+    guard AXUIElementGetPid(current, &hitPID) == .success, hitPID == pid,
+          let targetWindow = axAttribute(target, kAXWindowAttribute),
+          let hitWindow = axAttribute(current, kAXWindowAttribute),
+          CFEqual(hitWindow, targetWindow) else { return false }
+    for _ in 0..<64 {
+        if CFEqual(current, target) { return true }
+        guard let role = axAttribute(current, kAXRoleAttribute) as? String,
+              !interactiveRoles.contains(role),
+              let parent = axAttribute(current, kAXParentAttribute),
+              CFGetTypeID(parent) == AXUIElementGetTypeID() else {
+            return false
+        }
+        current = parent as! AXUIElement
+    }
+    return false
+}
+
+private func click(_ args: [String]) throws -> [String: Any] {
+    let options = try Options(args, values: ["--pid", "--bundle", "--match", "--index"], flags: ["--exact"])
+    guard let text = options.values["--match"], !text.isEmpty else {
+        throw ToolError.usage("click requires nonempty --match")
+    }
+    let index = try options.nonnegativeInt("--index", default: 0)
+    let target = try options.target()
+    let elements = try collect(target, depth: 14, all: false)
+    let matches = matchingElements(elements, text: text, exact: options.flags.contains("--exact"))
+    guard !matches.isEmpty else {
+        throw ToolError.failure("no match", details: ["match": text, "scanned": elements.count], stdout: true)
+    }
+    guard matches.indices.contains(index) else {
+        throw ToolError.failure("index out of range", details: ["matches": matches.count], stdout: true)
+    }
+    let selected = matches[index]
+    let element = selected.reference
+    let info = selected.info
+    let pressed = AXUIElementPerformAction(element, kAXPressAction as CFString)
+    if pressed == .success {
+        return ["clicked_axpress": info.json, "total_matches": matches.count]
+    }
+
+    if pressed == .cannotComplete {
+        throw ToolError.failure("AXPress did not complete", details: ["ax_error": pressed.rawValue])
+    }
+    guard let origin = info.position, info.size.width > 0, info.size.height > 0 else {
+        throw ToolError.failure("AXPress failed and element has no usable bounds", details: ["ax_error": pressed.rawValue])
+    }
+    let center = CGPoint(x: origin.x + info.size.width / 2, y: origin.y + info.size.height / 2)
+    guard let location = coordinates(center) else {
+        throw ToolError.failure("AXPress failed and element has invalid coordinates", details: ["ax_error": pressed.rawValue])
+    }
+    try requireEventAccess()
+    let down = try mouseEvent(.leftMouseDown, at: center)
+    let up = try mouseEvent(.leftMouseUp, at: center)
+    var pid: pid_t = 0
+    guard AXUIElementGetPid(element, &pid) == .success, pid > 0,
+          hitMatchesTarget(element, at: center, pid: pid) else {
+        throw ToolError.failure("AXPress failed and coordinates do not identify the selected element in the frontmost app",
+                                details: ["ax_error": pressed.rawValue])
+    }
+    down.postToPid(pid)
     usleep(60000)
-    up?.post(tap: .cghidEventTap)
-    print("{\"clicked_xy\":[\(Int(x)),\(Int(y))]}")
-    exit(0)
+    up.postToPid(pid)
+    return ["clicked_xy": info.json, "at": location, "total_matches": matches.count]
 }
 
-if cmd == "hover" {
-    guard CommandLine.arguments.count > 3, let x = Double(CommandLine.arguments[2]), let y = Double(CommandLine.arguments[3]) else {
-        FileHandle.standardError.write("usage: axtool hover x y\n".data(using: .utf8)!)
-        exit(2)
+private let keyCodes: [String: CGKeyCode] = [
+    "return": 36, "tab": 48, "esc": 53, "escape": 53, "delete": 51, "space": 49,
+    "left": 123, "right": 124, "down": 125, "up": 126, "home": 115, "end": 119,
+    "pageup": 116, "pagedown": 121, "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96
+]
+private let keyModifiers: [String: CGEventFlags] = [
+    "--cmd": .maskCommand, "--shift": .maskShift, "--alt": .maskAlternate, "--ctrl": .maskControl
+]
+
+private func sendKey(_ args: [String]) throws -> [String: Any] {
+    guard let name = args.first?.lowercased(), let code = keyCodes[name] else {
+        throw ToolError.usage("expected a key name: \(keyCodes.keys.sorted().joined(separator: ", "))")
     }
-    let mv = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left)
-    mv?.post(tap: .cghidEventTap)
-    print("{\"hovered\":[\(Int(x)),\(Int(y))]}")
-    exit(0)
+    let options = try Options(Array(args.dropFirst()), flags: Set(keyModifiers.keys))
+    try requireEventAccess()
+    let events = try keyEvents(code)
+    var flags = CGEventFlags()
+    for (option, flag) in keyModifiers where options.flags.contains(option) { flags.insert(flag) }
+    events.down.flags = flags
+    events.up.flags = flags
+    events.down.post(tap: .cghidEventTap)
+    usleep(30000)
+    events.up.post(tap: .cghidEventTap)
+    return ["key": name]
 }
 
-if cmd == "type" {
-    // axtool type "文本" — 逐字符 unicode 键盘输入
-    guard CommandLine.arguments.count > 2 else {
-        FileHandle.standardError.write("usage: axtool type \"text\"\n".data(using: .utf8)!)
-        exit(2)
-    }
-    let text = CommandLine.arguments[2]
+private func typeText(_ args: [String]) throws -> [String: Any] {
+    guard args.count == 1 else { throw ToolError.usage("usage: axtool type \"text\"") }
+    let text = args[0]
+    if !text.isEmpty { try requireEventAccess() }
     for scalar in text.unicodeScalars {
-        var u = [UniChar](repeating: 0, count: 2)
-        var len = 0
-        let s = String(scalar)
-        for (i, c) in s.utf16.enumerated() { u[i] = c; len += 1 }
-        if let ev = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true) {
-            ev.keyboardSetUnicodeString(stringLength: len, unicodeString: &u)
-            ev.post(tap: .cghidEventTap)
+        let events = try keyEvents(0)
+        let units = Array(String(scalar).utf16)
+        units.withUnsafeBufferPointer { buffer in
+            events.down.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
+            events.up.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
         }
-        if let ev = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) {
-            ev.keyboardSetUnicodeString(stringLength: len, unicodeString: &u)
-            ev.post(tap: .cghidEventTap)
-        }
+        events.down.post(tap: .cghidEventTap)
+        events.up.post(tap: .cghidEventTap)
         usleep(8000)
     }
-    print("{\"typed_len\":\(text.count)}")
-    exit(0)
+    return ["typed_len": text.count]
 }
 
-if cmd == "key" {
-    // axtool key return|tab|esc|delete|space|up|down|left|right [--cmd] [--shift] [--alt] [--ctrl]
-    guard CommandLine.arguments.count > 2 else {
-        FileHandle.standardError.write("usage: axtool key <name> [--cmd] [--shift] [--alt] [--ctrl]\n".data(using: .utf8)!)
-        exit(2)
+private func drag(_ args: [String]) throws -> [String: Any] {
+    guard args.count == 4 else { throw ToolError.usage("usage: axtool drag x1 y1 x2 y2") }
+    let (start, startCoordinates) = try parsePoint(args[0], args[1])
+    let (end, endCoordinates) = try parsePoint(args[2], args[3])
+    try requireDisplay(at: start)
+    try requireDisplay(at: end)
+    try requireEventAccess()
+    let move = try mouseEvent(.mouseMoved, at: start)
+    let down = try mouseEvent(.leftMouseDown, at: start)
+    let up = try mouseEvent(.leftMouseUp, at: end)
+    let dragSteps = try (1...15).map { step in
+        let fraction = CGFloat(step) / 15
+        let point = CGPoint(x: start.x + (end.x - start.x) * fraction,
+                            y: start.y + (end.y - start.y) * fraction)
+        return try mouseEvent(.leftMouseDragged, at: point)
     }
-    let keymap: [String: CGKeyCode] = [
-        "return": 36, "tab": 48, "esc": 53, "escape": 53, "delete": 51, "space": 49,
-        "left": 123, "right": 124, "down": 125, "up": 126, "home": 115, "end": 119,
-        "pageup": 116, "pagedown": 121, "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96
-    ]
-    let name = CommandLine.arguments[2].lowercased()
-    guard let code = keymap[name] else {
-        FileHandle.standardError.write("unknown key, support: \(keymap.keys.sorted().joined(separator: ","))\n".data(using: .utf8)!)
-        exit(2)
-    }
-    var flags = CGEventFlags()
-    if CommandLine.arguments.contains("--cmd") { flags.insert(.maskCommand) }
-    if CommandLine.arguments.contains("--shift") { flags.insert(.maskShift) }
-    if CommandLine.arguments.contains("--alt") { flags.insert(.maskAlternate) }
-    if CommandLine.arguments.contains("--ctrl") { flags.insert(.maskControl) }
-    if let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true) {
-        down.flags = flags
-        down.post(tap: .cghidEventTap)
-    }
-    usleep(30000)
-    if let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) {
-        up.flags = flags
-        up.post(tap: .cghidEventTap)
-    }
-    print("{\"key\":\"\(name)\"}")
-    exit(0)
-}
-
-if cmd == "drag" {
-    guard CommandLine.arguments.count > 5,
-          let x1 = Double(CommandLine.arguments[2]), let y1 = Double(CommandLine.arguments[3]),
-          let x2 = Double(CommandLine.arguments[4]), let y2 = Double(CommandLine.arguments[5]) else {
-        FileHandle.standardError.write("usage: axtool drag x1 y1 x2 y2\n".data(using: .utf8)!)
-        exit(2)
-    }
-    let start = CGPoint(x: x1, y: y1), end = CGPoint(x: x2, y: y2)
-    CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: start, mouseButton: .left)?.post(tap: .cghidEventTap)
+    move.post(tap: .cghidEventTap)
     usleep(80000)
-    CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: start, mouseButton: .left)?.post(tap: .cghidEventTap)
+    down.post(tap: .cghidEventTap)
     usleep(80000)
-    let steps = 15
-    for i in 1...steps {
-        let xi = x1 + (x2 - x1) * Double(i) / Double(steps)
-        let yi = y1 + (y2 - y1) * Double(i) / Double(steps)
-        CGEvent(mouseEventSource: nil, mouseType: .leftMouseDragged, mouseCursorPosition: CGPoint(x: xi, y: yi), mouseButton: .left)?.post(tap: .cghidEventTap)
+    for event in dragSteps {
+        event.post(tap: .cghidEventTap)
         usleep(16000)
     }
-    CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: end, mouseButton: .left)?.post(tap: .cghidEventTap)
-    print("{\"dragged\":[[\(Int(x1)),\(Int(y1))],[\(Int(x2)),\(Int(y2))]]}")
-    exit(0)
+    up.post(tap: .cghidEventTap)
+    return ["dragged": [startCoordinates, endCoordinates]]
 }
 
-guard let target = findTarget() else {
-    FileHandle.standardError.write("{\"error\":\"target not found (use --pid or --bundle)\"}\n".data(using: .utf8)!)
-    exit(1)
-}
-
-if cmd == "scan" {
-    let depth = Int(argVal("--depth") ?? "") ?? 12
-    let all = CommandLine.arguments.contains("--all")
-    let els = collect(target, depth, all)
-    print("[")
-    for (i, e) in els.enumerated() {
-        print(elJson(e) + (i < els.count-1 ? "," : ""))
+private func run(_ command: String, _ args: [String]) throws -> Any {
+    switch command {
+    case "scan":
+        let options = try Options(args, values: ["--pid", "--bundle", "--depth", "--output"], flags: ["--all"])
+        let depth = try options.nonnegativeInt("--depth", default: 12)
+        let path = options.values["--output"]
+        guard path != "" else { throw ToolError.usage("--output requires a nonempty path") }
+        let elements = try collect(options.target(), depth: depth, all: options.flags.contains("--all"))
+        let data = elements.map { $0.info.json }
+        if let path {
+            let url = URL(fileURLWithPath: path)
+            try writeScanFile(data, to: url)
+            return ["output": url.path, "count": data.count]
+        }
+        return data
+    case "click":
+        return try click(args)
+    case "clickxy", "hover":
+        guard args.count == 2 else { throw ToolError.usage("usage: axtool \(command) x y") }
+        let (point, location) = try parsePoint(args[0], args[1])
+        try requireDisplay(at: point)
+        try requireEventAccess()
+        if command == "hover" {
+            try mouseEvent(.mouseMoved, at: point).post(tap: .cghidEventTap)
+            return ["hovered": location]
+        }
+        let down = try mouseEvent(.leftMouseDown, at: point)
+        let up = try mouseEvent(.leftMouseUp, at: point)
+        down.post(tap: .cghidEventTap)
+        usleep(60000)
+        up.post(tap: .cghidEventTap)
+        return ["clicked_xy": location]
+    case "type":
+        return try typeText(args)
+    case "key":
+        return try sendKey(args)
+    case "drag":
+        return try drag(args)
+    default:
+        throw ToolError.usage("usage: axtool scan|click|clickxy|hover|type|key|drag ...")
     }
-    print("]")
-} else if cmd == "click" {
-    guard let match = argVal("--match") else {
-        FileHandle.standardError.write("usage: axtool click --pid N --match str [--index N] [--exact]\n".data(using: .utf8)!)
+}
+
+// 打包直接编译此文件，测试会编译同一份代码并关闭命令行入口。
+#if !AXTOOL_TESTING
+private func runCommandLineTool() {
+    let args = Array(CommandLine.arguments.dropFirst())
+    do {
+        try outputJSON(run(args.first ?? "", Array(args.dropFirst())))
+    } catch ToolError.usage(let message) {
+        try? outputJSON(["error": message], to: .standardError)
         exit(2)
-    }
-    let wantIndex = Int(argVal("--index") ?? "0") ?? 0
-    let exact = CommandLine.arguments.contains("--exact")
-    let els = collect(target, 14, false)
-    func hit(_ e: El) -> Bool {
-        let fields = [e.desc, e.title, e.value]
-        return fields.contains { exact ? $0 == match : $0.contains(match) && !$0.isEmpty }
-    }
-    let matches = els.filter(hit)
-    if matches.isEmpty {
-        print("{\"error\":\"no match\",\"match\":\"\(jsonEscape(match))\",\"scanned\":\(els.count)}")
+    } catch ToolError.failure(let message, var details, let stdout) {
+        details["error"] = message
+        try? outputJSON(details, to: stdout ? .standardOutput : .standardError)
+        exit(1)
+    } catch {
+        try? outputJSON(["error": error.localizedDescription], to: .standardError)
         exit(1)
     }
-    guard wantIndex < matches.count else {
-        print("{\"error\":\"index out of range\",\"matches\":\(matches.count)}")
-        exit(1)
-    }
-    let e = matches[wantIndex]
-    // 优先 AXPress(不依赖窗口在前台);失败退化为坐标点击
-    var pressed = false
-    if let idx = els.firstIndex(where: { $0.desc == e.desc && $0.x == e.x && $0.y == e.y && $0.role == e.role }), idx < axEls.count {
-        pressed = (AXUIElementPerformAction(axEls[idx], kAXPressAction as CFString) == .success)
-    }
-    if pressed {
-        print("{\"clicked_axpress\":\(elJson(e)),\"total_matches\":\(matches.count)}")
-        exit(0)
-    }
-    if e.w == 0 && e.h == 0 {
-        print("{\"error\":\"element zero-size and AXPress failed\",\"el\":\(elJson(e))}")
-        exit(1)
-    }
-    let cx = e.x + e.w/2, cy = e.y + e.h/2
-    let pt = CGPoint(x: cx, y: cy)
-    let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left)
-    let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left)
-    down?.post(tap: .cghidEventTap)
-    usleep(60000)
-    up?.post(tap: .cghidEventTap)
-    print("{\"clicked_xy\":\(elJson(e)),\"at\":[\(Int(cx)),\(Int(cy))],\"total_matches\":\(matches.count)}")
-} else {
-    FileHandle.standardError.write("unknown command\n".data(using: .utf8)!)
-    exit(2)
 }
+
+let _ = runCommandLineTool()
+#endif
