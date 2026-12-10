@@ -886,9 +886,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         guard let button = statusItem?.button else { return }
         let status = state.monitorStatus
         let symbolName = status == .monitoring ? "checkmark.shield.fill" : "shield"
-        let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "GeminiApprover")
-        img?.isTemplate = true
-        button.image = img
+        let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: "GeminiApprover")
+        let configuration = NSImage.SymbolConfiguration(pointSize: 16, weight: .semibold, scale: .medium)
+        let image = symbol?.withSymbolConfiguration(configuration) ?? symbol
+        image?.isTemplate = true
+        button.image = image
         button.toolTip = "GeminiApprover · \(status.title) · 已批准\(state.clickCount)次"
     }
 
