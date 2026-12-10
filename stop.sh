@@ -1,2 +1,2 @@
 #!/bin/bash
-pkill -f 'gemini-approver/gemini_v3' && echo stopped || echo "not running"
+exec /bin/bash "$(dirname "$0")/start.sh" stop
