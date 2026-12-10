@@ -526,7 +526,8 @@ class AppState: ObservableObject {
     let core = ApproverCore()
     let bridge = BridgeWatcher()
     var thread: Thread?
-    let logPath = NSHomeDirectory() + "/gemini-approver/app.log"
+    private let fileLog = FileLog(url: FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("gemini-approver/app.log"))
     var powerAssertion: IOPMAssertionID = 0
 
     @Published var showInDock = UserDefaults.standard.object(forKey: "showInDock") as? Bool ?? true {
@@ -601,21 +602,24 @@ class AppState: ObservableObject {
         let fileTs = fileTimeFormatter.string(from: now)
 
         if !uiMsg.isEmpty {
-            let entry = LogEntry(time: uiTs, kind: kind, message: uiMsg)
-            DispatchQueue.main.async {
-                self.logEntries.insert(entry, at: 0)
-                if self.logEntries.count > 200 {
-                    self.logEntries.removeLast(self.logEntries.count - 200)
-                }
-            }
+            appendUILog(LogEntry(time: uiTs, kind: kind, message: uiMsg))
         }
 
         let toWrite = fileMessage ?? uiMsg
-        if !toWrite.isEmpty, let data = "[\(fileTs)] \(toWrite)\n".data(using: .utf8) {
-            if let h = FileHandle(forWritingAtPath: logPath) {
-                h.seekToEndOfFile(); h.write(data); try? h.close()
-            } else {
-                try? data.write(to: URL(fileURLWithPath: logPath))
+        if !toWrite.isEmpty {
+            do {
+                try fileLog.append("[\(fileTs)] \(toWrite)\n")
+            } catch {
+                NSLog("写入Gemini批准助手日志失败 %@", error.localizedDescription)
+            }
+        }
+    }
+
+    private func appendUILog(_ entry: LogEntry) {
+        DispatchQueue.main.async {
+            self.logEntries.insert(entry, at: 0)
+            if self.logEntries.count > 200 {
+                self.logEntries.removeLast(self.logEntries.count - 200)
             }
         }
     }
@@ -625,11 +629,16 @@ class AppState: ObservableObject {
     }
 
     func openLogFile() {
-        let url = URL(fileURLWithPath: logPath)
-        if !FileManager.default.fileExists(atPath: logPath) {
-            try? "".write(to: url, atomically: true, encoding: .utf8)
+        do {
+            try fileLog.prepare()
+            if !NSWorkspace.shared.open(fileLog.url) {
+                appendUILog(LogEntry(time: uiTimeFormatter.string(from: Date()), kind: .warning,
+                                     message: "无法打开日志文件 \(fileLog.url.path)"))
+            }
+        } catch {
+            appendUILog(LogEntry(time: uiTimeFormatter.string(from: Date()), kind: .warning,
+                                 message: "无法创建日志文件 \(error.localizedDescription)"))
         }
-        NSWorkspace.shared.open(url)
     }
 
     func start() {
