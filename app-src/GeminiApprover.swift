@@ -626,23 +626,86 @@ struct MenuBarPopoverView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            monitorHeader
+            header
+            monitorCard
+            quickSettings
+            Divider().opacity(0.65)
+            shortcuts
+            Divider().opacity(0.65)
+            footer
+        }
+        .padding(14)
+        .frame(width: 252)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(Color(NSColor.windowBackgroundColor).opacity(0.96))
+        .onChange(of: state.monitorStatus) { _ in onResize() }
+        .onChange(of: state.protocolCopyFeedback?.title) { _ in onResize() }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "shield")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(.accentColor)
+                .frame(width: 23, height: 23)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Color.accentColor.opacity(0.10)))
+                .accessibilityHidden(true)
+            Text("GeminiApprover")
+                .font(.system(size: 13, weight: .semibold))
+            Spacer(minLength: 6)
+            Text("v" + appVersionString())
+                .font(.system(size: 10).monospacedDigit())
+                .foregroundColor(.secondary)
+        }
+    }
+
+    private var monitorCard: some View {
+        let status = state.monitorStatus
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(status.tint)
+                    .frame(width: 7, height: 7)
+                    .accessibilityHidden(true)
+                Text(status.title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
+                Spacer(minLength: 4)
+                Button(action: state.performMonitorAction) {
+                    Label(status.actionTitle, systemImage: status.actionSymbol)
+                        .font(.system(size: 11, weight: .semibold))
+                        .fixedSize()
+                }
+                .buttonStyle(MenuPanelButtonStyle(appearance: status.actionIsPrimary ? .accent : .neutral))
+            }
+
+            if status != .paused && status != .monitoring {
+                Text(status.detail)
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             HStack {
                 Text("已批准 \(state.clickCount) 次")
-                    .font(.system(size: 11))
+                    .font(.system(size: 11).monospacedDigit())
                     .foregroundColor(.secondary)
-                    .monospacedDigit()
                 Spacer()
                 Button("重置计数") { state.clickCount = 0 }
-                    .controlSize(.mini)
-                    .buttonStyle(.borderless)
                     .font(.system(size: 10))
-                    .foregroundColor(.secondary)
+                    .buttonStyle(MenuPanelButtonStyle(appearance: .plain))
+                    .disabled(state.clickCount == 0)
             }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.028)))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.065)))
+    }
 
-            Divider()
-
+    private var quickSettings: some View {
+        VStack(spacing: 0) {
             popoverToggle("防自动锁屏", isOn: Binding(
                 get: { state.preventDisplaySleep },
                 set: { enabled in
@@ -653,110 +716,27 @@ struct MenuBarPopoverView: View {
             popoverToggle("后台自动切换", isOn: $state.autoSwitchBackground)
             popoverToggle("命令文件中继", isOn: $state.bridgeOn)
             popoverToggle("在 Dock 显示图标", isOn: $state.showInDock)
+        }
+    }
 
-            Divider()
-
-            VStack(spacing: 4) {
-                popoverActionRow(
-                    title: "复制中继协议说明", icon: "doc.on.doc",
-                    feedback: state.protocolCopyFeedback?.title
-                ) {
-                    state.copyBridgeProtocol()
-                }
-
-                HStack(spacing: 4) {
-                    Button(action: { state.openLogFile() }) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "doc.text")
-                                .font(.system(size: 10))
-                            Text("日志文件")
-                                .font(.system(size: 11))
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.05)))
-                    }
-                    .buttonStyle(.plain)
-
-                    Button(action: { state.clearLogs() }) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "trash")
-                                .font(.system(size: 10))
-                            Text("清空日志")
-                                .font(.system(size: 11))
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.05)))
-                    }
-                    .buttonStyle(.plain)
+    private var shortcuts: some View {
+        VStack(spacing: 2) {
+            actionRow("复制中继协议说明", icon: "doc.on.doc", feedback: state.protocolCopyFeedback?.title) {
+                state.copyBridgeProtocol()
+            }
+            HStack(spacing: 3) {
+                actionRow("日志文件", icon: "doc.text") { state.openLogFile() }
+                actionRow("清空日志", icon: "trash") { state.clearLogs() }
                     .disabled(state.logEntries.isEmpty)
-                    .opacity(state.logEntries.isEmpty ? 0.45 : 1.0)
-                }
-
-                popoverActionRow(title: "打开主窗口", icon: "macwindow") {
-                    onOpenMainWindow()
-                }
-
-                popoverActionRow(title: "退出", icon: "power") {
-                    onQuit()
-                }
             }
-        }
-        .padding(14)
-        .frame(width: 252)
-        .fixedSize(horizontal: false, vertical: true)
-        .onChange(of: state.monitorStatus) { _ in onResize() }
-        .onChange(of: state.protocolCopyFeedback?.title) { _ in onResize() }
-    }
-
-    private var monitorHeader: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("GeminiApprover")
-                    .font(.system(size: 13, weight: .semibold))
-                Spacer()
-                Text("v" + appVersionString())
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundColor(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(Color.primary.opacity(0.08)))
-            }
-
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(state.monitorStatus.tint)
-                    .frame(width: 7, height: 7)
-                    .accessibilityHidden(true)
-                Text(state.monitorStatus.title)
-                    .font(.system(size: 12, weight: .semibold))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Text(state.monitorStatus.detail)
-                .font(.system(size: 11))
-                .foregroundColor(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            monitorAction
         }
     }
 
-    @ViewBuilder
-    private var monitorAction: some View {
-        let button = Button(action: state.performMonitorAction) {
-            Label(state.monitorStatus.actionTitle, systemImage: state.monitorStatus.actionSymbol)
-                .labelStyle(.titleAndIcon)
-                .font(.system(size: 12, weight: .medium))
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .controlSize(.small)
-
-        if state.monitorStatus.actionIsPrimary {
-            button.buttonStyle(.borderedProminent)
-        } else {
-            button.buttonStyle(.bordered)
+    private var footer: some View {
+        HStack(spacing: 3) {
+            actionRow("打开主窗口", icon: "macwindow", action: onOpenMainWindow)
+            actionRow("退出", icon: "power", action: onQuit)
+                .fixedSize(horizontal: true, vertical: false)
         }
     }
 
@@ -765,41 +745,82 @@ struct MenuBarPopoverView: View {
             Text(title)
                 .font(.system(size: 12))
                 .accessibilityHidden(true)
-            Spacer()
+            Spacer(minLength: 6)
             Toggle(title, isOn: isOn)
                 .labelsHidden()
                 .accessibilityLabel(title)
                 .toggleStyle(.switch)
                 .controlSize(.mini)
         }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
     }
 
-    private func popoverActionRow(
-        title: String, icon: String, feedback: String? = nil, action: @escaping () -> Void
+    private func actionRow(
+        _ title: String, icon: String, feedback: String? = nil, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Image(systemName: icon)
-                    .frame(width: 14)
                     .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+                    .frame(width: 14)
                 Text(title)
-                    .font(.system(size: 12))
+                    .font(.system(size: 11))
+                    .fixedSize(horizontal: true, vertical: false)
                 Spacer(minLength: 0)
                 if let feedback {
                     Text(feedback)
                         .font(.system(size: 10))
                         .foregroundColor(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .fixedSize()
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .contentShape(Rectangle())
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.05)))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MenuPanelButtonStyle(appearance: .plain))
         .accessibilityLabel(title)
         .accessibilityValue(feedback ?? "")
+    }
+}
+
+private struct MenuPanelButtonStyle: ButtonStyle {
+    enum Appearance: Equatable {
+        case accent
+        case neutral
+        case plain
+    }
+
+    let appearance: Appearance
+
+    func makeBody(configuration: Configuration) -> some View {
+        Surface(configuration: configuration, appearance: appearance)
+    }
+
+    private struct Surface: View {
+        let configuration: ButtonStyle.Configuration
+        let appearance: Appearance
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var hovering = false
+
+        var body: some View {
+            configuration.label
+                .padding(.horizontal, 7)
+                .padding(.vertical, 5)
+                .foregroundColor(appearance == .accent ? Color.accentColor : Color.primary)
+                .background(RoundedRectangle(cornerRadius: 6).fill(backgroundColor))
+                .contentShape(Rectangle())
+                .opacity(isEnabled ? 1 : 0.45)
+                .onHover { hovering = $0 }
+        }
+
+        private var backgroundColor: Color {
+            let isHighlighted = isEnabled && (hovering || configuration.isPressed)
+            switch appearance {
+            case .accent: return Color.accentColor.opacity(isHighlighted ? 0.20 : 0.12)
+            case .neutral: return Color.primary.opacity(isHighlighted ? 0.11 : 0.06)
+            case .plain: return Color.primary.opacity(isHighlighted ? 0.07 : 0)
+            }
+        }
     }
 }
 
