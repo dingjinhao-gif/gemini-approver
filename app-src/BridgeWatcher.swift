@@ -439,11 +439,14 @@ private final class RelayJob: @unchecked Sendable {
             }
         }
         // Darwin does not inherit the parent environment when envp is nil.
-        var arguments = ["/bin/bash", "-c", request.command].map { strdup($0) } + [nil]
+        var arguments: [UnsafeMutablePointer<CChar>?] = [
+            strdup("/bin/bash"), strdup("-c"), strdup(request.command), nil
+        ]
         defer { for argument in arguments { free(argument) } }
-        var variables = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        var variables: [UnsafeMutablePointer<CChar>?] = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
         defer { for variable in variables { free(variable) } }
-        guard !arguments.dropLast().contains(nil), !variables.dropLast().contains(nil) else {
+        guard !arguments.dropLast().contains(where: { $0 == nil }),
+              !variables.dropLast().contains(where: { $0 == nil }) else {
             throw RelaySystemError("准备命令环境", ENOMEM)
         }
         var pid: pid_t = 0
