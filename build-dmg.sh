@@ -15,7 +15,7 @@ fi
 
 app_name=GeminiApprover
 executable_name=GeminiApprover
-version=1.5.1
+version=1.6.0
 min_macos=12.0
 sign_identity=${GEMINI_APPROVER_SIGN_IDENTITY:-GeminiApprover Code Signing}
 output_dir=${GEMINI_APPROVER_OUTPUT_DIR:-$PWD}

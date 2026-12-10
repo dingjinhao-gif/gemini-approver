@@ -122,16 +122,31 @@ bash tests/verify-package.sh "$output"/*.dmg
 
 | 路径 | 说明 |
 | --- | --- |
-| `app-src/GeminiApprover.swift` | macOS SwiftUI 图形界面 App 完整源码（含自动批准 + 命令中继，单文件） |
-| `app-src/axtool.swift` | macOS UI 自动化命令行工具源码（构建输出至 `bin/axtool`） |
+| `app-src/GeminiApprover.swift` | macOS SwiftUI 主窗口、菜单栏与状态管理入口 |
+| `app-src/ApproverCore.swift` | GUI 与 CLI 共用的自动审批核心引擎 |
+| `app-src/BridgeWatcher.swift` | 命令文件中继引擎（进程组超时管理、结果暂存与重启恢复） |
+| `app-src/MenuBarPanel.swift` | 多屏/边缘自适应定位与圆角蒙版浮窗面板 |
+| `app-src/FileLog.swift` | 线程安全并发日志写入器 |
+| `app-src/axtool.swift` | macOS UI 自动化命令行工具源码（构建输出至 `bin/axtool` 及 App 包内） |
 | `app-src/AppIcon.icns` / `AppIcon.png` | macOS 多分辨率应用图标与 1024px 源图 |
 | `BRIDGE.md` | 终端命令中继 + `axtool` UI 自动化协议完整规范 |
-| `build-dmg.sh` | 一键编译 App 与 `axtool`、签名、安装至 `~/Applications` 并打包 `.dmg` |
+| `build-dmg.sh` | 通用二进制编译（arm64 + x86_64）、签名、校验、打包 DMG 并原子安装 |
+| `tests/` | 自动审批、中继、axtool、日志、浮窗、CLI 及 DMG 打包全套回归测试 |
 | `docs/screenshots/` | README 展示用真实界面 Retina 截图 |
 | `gemini_v3.swift` | 无界面命令行版监视器（调试/终端使用） |
 | `start.sh` / `stop.sh` / `build.sh` | 命令行版启停与构建脚本 |
 
 ## 更新日志
+
+### v1.6.0
+- **统一英文应用与安装包命名（#1）**：应用包统一为 `GeminiApprover.app`，安装包统一为 `GeminiApprover-<版本号>.dmg`。
+- **通用二进制打包与 CI 验证（#8）**：支持 Apple Silicon（`arm64`）+ Intel（`x86_64`）通用二进制，固定 macOS 12.0 部署目标，内置 `axtool` 至 App 包与 DMG，支持原子替换安装、`--no-install` 与 GitHub Actions 自动回归。
+- **模块化重构与稳定性全面升级（#2–#7）**：
+  - 拆出 `ApproverCore.swift`（GUI/CLI 共用核心，暂停/关闭后台切换立即取消旧轮次并校验目标会话）；
+  - 拆出 `BridgeWatcher.swift`（唯一请求 ID 防重、输出按字节保留、结果暂存重试与重启中断恢复，并兼容 Swift 5.8）；
+  - 拆出 `MenuBarPanel.swift`（修复多屏/边缘浮窗定位与毛玻璃圆角残影）与 `FileLog.swift`（自动建目录与并发安全写入）；
+  - 修复 `axtool` 元素匹配、坐标回退核验、系统 JSON 编码与 `scan --output PATH`；
+  - 修复命令行监视器 `start.sh` / `stop.sh` 进程锁与重启守护。
 
 ### v1.5.0
 - **新增 `axtool` UI 自动化体系**：中继子进程自动继承宿主 App 辅助功能授权，新增 `app-src/axtool.swift`（支持 `scan` / `click` / `clickxy` / `hover` / `type` / `key` / `drag`，`click` 优先 `AXPress` 不抢焦点），并纳入 `build-dmg.sh` 自动编译。
