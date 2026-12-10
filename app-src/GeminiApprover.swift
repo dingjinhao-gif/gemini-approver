@@ -1056,6 +1056,7 @@ struct MenuBarPopoverView: View {
     @ObservedObject var state: AppState
     let onOpenMainWindow: () -> Void
     let onQuit: () -> Void
+    let onResize: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -1215,6 +1216,8 @@ struct MenuBarPopoverView: View {
         }
         .padding(14)
         .frame(width: 252)
+        .fixedSize(horizontal: false, vertical: true)
+        .onChange(of: state.trusted) { _ in onResize() }
     }
 
     private func popoverActionRow(title: String, icon: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
@@ -1244,7 +1247,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     let state = AppState()
     var mainWindow: NSWindow?
     var statusItem: NSStatusItem?
-    var popover: NSPopover?
+    var menuPanel: MenuBarPanel?
     var statusObserver: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -1278,22 +1281,22 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         self.statusItem = item
         updateStatusItemIcon()
 
-        let pop = NSPopover()
-        pop.behavior = .transient
-        pop.contentViewController = NSHostingController(
+        menuPanel = MenuBarPanel(hosting: NSHostingController(
             rootView: MenuBarPopoverView(
                 state: state,
                 onOpenMainWindow: { [weak self] in
-                    self?.popover?.performClose(nil)
+                    self?.menuPanel?.dismiss()
                     self?.showMainWindow()
                 },
                 onQuit: { [weak self] in
                     self?.state.setDisplaySleepPrevention(false)
                     NSApp.terminate(nil)
+                },
+                onResize: { [weak self] in
+                    DispatchQueue.main.async { self?.menuPanel?.reposition() }
                 }
             )
-        )
-        self.popover = pop
+        ))
     }
 
     private func updateStatusItemIcon() {
@@ -1308,13 +1311,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func togglePopover(_ sender: Any?) {
-        guard let pop = popover, let button = statusItem?.button else { return }
-        if pop.isShown {
-            pop.performClose(sender)
+        guard let panel = menuPanel, let button = statusItem?.button else { return }
+        if panel.isVisible {
+            panel.dismiss()
         } else {
             state.refreshEnvironment()
-            pop.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            NSApp.activate(ignoringOtherApps: true)
+            let isMouseClick = NSApp.currentEvent?.type == .leftMouseUp
+            panel.show(from: button, mouseLocation: isMouseClick ? NSEvent.mouseLocation : nil)
         }
     }
 
@@ -1337,6 +1340,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        menuPanel?.dismiss()
         state.setDisplaySleepPrevention(false)
     }
 }
