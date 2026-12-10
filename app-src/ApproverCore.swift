@@ -10,6 +10,12 @@ func findGemini() -> pid_t? {
         .first?.processIdentifier
 }
 
+enum ApprovalAvailability: Equatable {
+    case geminiNotRunning
+    case waitingForWindow
+    case windowAvailable
+}
+
 protocol ApprovalAccessibility {
     associatedtype Element
 
@@ -377,11 +383,11 @@ final class ApproverCore<AX: ApprovalAccessibility> {
         return .unconfirmed
     }
 
-    func cycle(_ session: ApprovalRunControl.Snapshot) -> (status: String, connected: Bool) {
-        guard control.isCurrent(session), ax.connect() else { return ("Gemini 未运行", false) }
+    func cycle(_ session: ApprovalRunControl.Snapshot) -> (status: String, availability: ApprovalAvailability) {
+        guard control.isCurrent(session), ax.connect() else { return ("Gemini 未运行", .geminiNotRunning) }
         guard let element = ax.mainWindow(),
               let start = readWindow(element, includeSidebar: session.autoSwitchBackground, session: session)
-        else { return ("无窗口", true) }
+        else { return ("无窗口", .waitingForWindow) }
         let origin = start.selection
         // Duplicate names without a selected AX element do not give us a verified identity.
         let unconfirmed = origin == nil &&
@@ -391,7 +397,7 @@ final class ApproverCore<AX: ApprovalAccessibility> {
             in: start, expected: origin, prune: origin?.needsAttention != true, kind: .foreground, session: session
         )
         var status = foreground == 0 ? "监视中" : "已批准 \(foreground) 项"
-        guard let origin, session.autoSwitchBackground, isCurrent(session) else { return (status, true) }
+        guard let origin, session.autoSwitchBackground, isCurrent(session) else { return (status, .windowAvailable) }
         var last = origin
         for target in start.conversations where target.needsAttention && !sameConversation(target, origin) {
             // An exact but shared title can only be confirmed while AX exposes a real selection.
@@ -405,10 +411,10 @@ final class ApproverCore<AX: ApprovalAccessibility> {
                 selection = confirmedSelection
             case .unavailable:
                 guard let current = readWindow(element, includeSidebar: true, session: session)?.selection,
-                      sameConversation(current, last) else { return (status, true) }
+                      sameConversation(current, last) else { return (status, .windowAvailable) }
                 continue
             case .unconfirmed:
-                return (status, true)
+                return (status, .windowAvailable)
             }
             last = selection
             var total = 0
@@ -428,6 +434,6 @@ final class ApproverCore<AX: ApprovalAccessibility> {
            case .confirmed = switchConversation(from: last, to: origin, in: element, session: session) {
             onLog(.background, "", "切回「\(origin.name)」")
         }
-        return (status, true)
+        return (status, .windowAvailable)
     }
 }

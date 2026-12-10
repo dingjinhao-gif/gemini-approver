@@ -87,10 +87,10 @@ func bridgeProtocolText() -> String {
 class AppState: ObservableObject {
     @Published private(set) var running = false
     @Published var trusted = AXIsProcessTrusted()
-    @Published var geminiConnected = (findGemini() != nil)
-    @Published var statusLine = "已暂停"
+    @Published private(set) var approvalAvailability: ApprovalAvailability = .geminiNotRunning
     @Published var logEntries: [LogEntry] = []
     @Published var clickCount = 0
+    @Published private(set) var protocolCopyFeedback: ProtocolCopyFeedback?
     @Published var preventDisplaySleep = true
     @Published var autoSwitchBackground = true {
         didSet {
@@ -100,6 +100,10 @@ class AppState: ObservableObject {
     }
     @Published var powerAssertionOn = false
 
+    var monitorStatus: MonitoringStatus {
+        MonitoringStatus(trusted: trusted, running: running, availability: approvalAvailability)
+    }
+
     private let approvalControl = ApprovalRunControl()
     private let approvalQueue = DispatchQueue(label: "gemini-approver.approval", qos: .utility)
     private var approvalTimer: DispatchSourceTimer?
@@ -108,6 +112,7 @@ class AppState: ObservableObject {
     private let fileLog = FileLog(url: FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("gemini-approver/app.log"))
     var powerAssertion: IOPMAssertionID = 0
+    private var clearProtocolCopyFeedback: DispatchWorkItem?
 
     @Published var showInDock = UserDefaults.standard.object(forKey: "showInDock") as? Bool ?? true {
         didSet {
@@ -206,6 +211,19 @@ class AppState: ObservableObject {
         }
     }
 
+    func copyBridgeProtocol(to pasteboard: NSPasteboard = .general) {
+        clearProtocolCopyFeedback?.cancel()
+        pasteboard.clearContents()
+        let copied = pasteboard.setString(bridgeProtocolText(), forType: .string)
+        protocolCopyFeedback = copied ? .copied : .failed
+        appendLog(copied ? .system : .warning,
+                  copied ? "中继协议说明已复制到剪贴板" : "未能复制中继协议说明，请重试")
+
+        let work = DispatchWorkItem { [weak self] in self?.protocolCopyFeedback = nil }
+        clearProtocolCopyFeedback = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
+    }
+
     func clearLogs() {
         logEntries.removeAll()
     }
@@ -227,9 +245,9 @@ class AppState: ObservableObject {
         guard !running else { return }
         trusted = AXIsProcessTrusted()
         guard trusted else { return }
+        approvalAvailability = findGemini() == nil ? .geminiNotRunning : .waitingForWindow
         approvalControl.setRunning(true)
         running = true
-        statusLine = "监视中"
         appendLog(.system, "开始监视 Gemini.app")
         setDisplaySleepPrevention(preventDisplaySleep)
         if approvalTimer == nil {
@@ -253,8 +271,9 @@ class AppState: ObservableObject {
         let result = autoreleasepool { core.cycle(session) }
         DispatchQueue.main.async { [weak self] in
             guard let self, self.approvalControl.isCurrent(session) else { return }
-            self.geminiConnected = result.connected
-            self.statusLine = result.status
+            if self.approvalAvailability != result.availability {
+                self.approvalAvailability = result.availability
+            }
         }
     }
 
@@ -262,19 +281,26 @@ class AppState: ObservableObject {
         guard running else { return }
         approvalControl.setRunning(false)
         running = false
-        statusLine = "已暂停"
+        approvalAvailability = .geminiNotRunning
         appendLog(.system, "已暂停监视")
         setDisplaySleepPrevention(false)
     }
 
-    func toggleRunning() {
-        if running { pause() } else { start() }
+    func performMonitorAction() {
+        switch monitorStatus {
+        case .waitingForAuthorization:
+            requestAccessibilityPermission()
+        case .paused:
+            start()
+        default:
+            pause()
+        }
     }
 
     func refreshEnvironment() {
-        trusted = AXIsProcessTrusted()
-        if running && !trusted { pause() }
-        geminiConnected = (findGemini() != nil)
+        let authorized = AXIsProcessTrusted()
+        if trusted != authorized { trusted = authorized }
+        if running && !authorized { pause() }
     }
 
     func requestAccessibilityPermission() {
@@ -289,20 +315,6 @@ struct ContentView: View {
     @ObservedObject var state: AppState
     let timer = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
 
-    private var heroTitle: String {
-        if !state.trusted { return "等待授权" }
-        return state.running ? state.statusLine : "已暂停"
-    }
-
-    private var heroSubtitle: String {
-        if !state.trusted { return "请先在系统设置中授予辅助功能权限" }
-        if state.geminiConnected {
-            return state.running ? "Gemini.app 已连接 · 自动审批就绪" : "Gemini.app 已连接"
-        } else {
-            return "未检测到 Gemini.app 运行"
-        }
-    }
-
     private var sleepMetricText: String {
         if !state.preventDisplaySleep { return "已关闭" }
         return state.powerAssertionOn ? "已开启" : "待监视"
@@ -310,15 +322,8 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            // Permission warning banner (shown when not authorized)
-            if !state.trusted {
-                permissionBanner
-            }
-
-            // Status Hero Card
             statusHeroCard
 
-            // 3-column compact metrics strip
             HStack(spacing: 10) {
                 metricCard(title: "已批准") {
                     Text("\(state.clickCount) 次")
@@ -327,16 +332,6 @@ struct ContentView: View {
                 }
                 .contextMenu {
                     Button("重置计数") { state.clickCount = 0 }
-                }
-
-                metricCard(title: "辅助功能") {
-                    HStack(spacing: 5) {
-                        Image(systemName: state.trusted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .foregroundColor(state.trusted ? .green : .orange)
-                            .font(.system(size: 14))
-                        Text(state.trusted ? "已授权" : "未授权")
-                            .font(.system(size: 15, weight: .semibold))
-                    }
                 }
 
                 metricCard(title: "屏幕防锁屏") {
@@ -363,89 +358,60 @@ struct ContentView: View {
         .onAppear { state.refreshEnvironment() }
     }
 
-    private var permissionBanner: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "exclamationmark.shield.fill")
-                .font(.system(size: 24))
-                .foregroundColor(.orange)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("需要辅助功能权限")
-                    .font(.system(size: 13, weight: .semibold))
-                Text("GeminiApprover需要辅助功能权限以自动确认操作")
-                    .font(.system(size: 11))
-                    .foregroundColor(.secondary)
-            }
-
-            Spacer()
-
-            Button("打开授权设置") {
-                state.requestAccessibilityPermission()
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-        }
-        .padding(12)
-        .background(Color.orange.opacity(0.12))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color.orange.opacity(0.35), lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-    }
-
     private var statusHeroCard: some View {
-        HStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .fill((state.running ? Color.green : Color.gray).opacity(0.22))
-                    .frame(width: 24, height: 24)
-                Circle()
-                    .fill(state.running ? Color.green : Color.gray)
-                    .frame(width: 10, height: 10)
-            }
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(heroTitle)
-                    .font(.system(size: 20, weight: .bold))
-                    .lineLimit(1)
-                Text(heroSubtitle)
-                    .font(.system(size: 12))
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-            }
-
-            Spacer()
-
-            Button(action: { state.toggleRunning() }) {
-                HStack(spacing: 6) {
-                    Image(systemName: state.running ? "pause.circle.fill" : "play.circle.fill")
-                        .font(.system(size: 14))
-                    Text(state.running ? "暂停" : "开始")
-                        .font(.system(size: 13, weight: .semibold))
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .foregroundColor(state.running ? .primary : .white)
-                .background(
-                    Capsule()
-                        .fill(state.running ? Color.primary.opacity(0.08) : Color.accentColor)
-                )
-            }
-            .buttonStyle(.plain)
-            .disabled(!state.running && !state.trusted)
-            .opacity(state.running || state.trusted ? 1.0 : 0.45)
-            .keyboardShortcut(.return, modifiers: [])
+        let status = state.monitorStatus
+        let action = Button(action: state.performMonitorAction) {
+            Label(status.actionTitle, systemImage: status.actionSymbol)
+                .font(.system(size: 13, weight: .semibold))
+                .fixedSize()
         }
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(status.tint.opacity(0.22))
+                        .frame(width: 24, height: 24)
+                    Circle()
+                        .fill(status.tint)
+                        .frame(width: 10, height: 10)
+                }
+                .accessibilityHidden(true)
+
+                Text(status.title)
+                    .font(.system(size: 20, weight: .bold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
+
+                Spacer(minLength: 0)
+
+                Group {
+                    if status.actionIsPrimary {
+                        action.buttonStyle(.borderedProminent)
+                    } else {
+                        action.buttonStyle(.bordered)
+                    }
+                }
+                .controlSize(.regular)
+                .keyboardShortcut(.return, modifiers: [])
+            }
+
+            Text(status.detail)
+                .font(.system(size: 12))
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 36)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(state.running ? Color.green.opacity(0.09) : Color(NSColor.controlBackgroundColor))
+                .fill(status.tint.opacity(0.09))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(state.running ? Color.green.opacity(0.35) : Color.primary.opacity(0.08), lineWidth: 1)
+                .stroke(status.tint.opacity(0.35), lineWidth: 1)
         )
     }
 
@@ -480,7 +446,7 @@ struct ContentView: View {
                         .foregroundColor(.secondary)
                 }
                 Spacer()
-                Toggle("", isOn: Binding(
+                Toggle("监视时阻止屏幕自动锁屏", isOn: Binding(
                     get: { state.preventDisplaySleep },
                     set: { v in
                         state.preventDisplaySleep = v
@@ -506,7 +472,7 @@ struct ContentView: View {
                         .foregroundColor(.secondary)
                 }
                 Spacer()
-                Toggle("", isOn: $state.autoSwitchBackground)
+                Toggle("后台对话自动切换批准", isOn: $state.autoSwitchBackground)
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.small)
@@ -526,7 +492,7 @@ struct ContentView: View {
                         .foregroundColor(.secondary)
                 }
                 Spacer()
-                Toggle("", isOn: $state.bridgeOn)
+                Toggle("命令文件中继", isOn: $state.bridgeOn)
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.small)
@@ -541,17 +507,14 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("中继协议说明")
                         .font(.system(size: 13, weight: .medium))
-                    Text("复制后粘贴给 Gemini 对话即可启用中继")
+                    Text(state.protocolCopyFeedback?.title ?? "粘贴到Gemini对话，说明如何提交命令")
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
                 }
                 Spacer()
-                Button("复制") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(bridgeProtocolText(), forType: .string)
-                    state.appendLog(.system, "中继协议说明已复制到剪贴板")
-                }
-                .controlSize(.small)
+                Button("复制") { state.copyBridgeProtocol() }
+                    .accessibilityLabel("复制中继协议说明")
+                    .controlSize(.small)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
@@ -563,12 +526,12 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("在 Dock 中显示图标")
                         .font(.system(size: 13, weight: .medium))
-                    Text("关闭后只保留菜单栏图标；重开窗口可点菜单栏图标或从启动台再点一次")
+                    Text("隐藏后，可从菜单栏或启动台打开主窗口")
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
                 }
                 Spacer()
-                Toggle("", isOn: $state.showInDock)
+                Toggle("在 Dock 中显示图标", isOn: $state.showInDock)
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.small)
@@ -663,119 +626,42 @@ struct MenuBarPopoverView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            // Header
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("GeminiApprover")
-                        .font(.system(size: 13, weight: .semibold))
-                    Spacer()
-                    Text("v" + appVersionString())
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundColor(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(Color.primary.opacity(0.08)))
-                }
+            monitorHeader
 
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(state.running ? Color.green : Color.gray)
-                        .frame(width: 7, height: 7)
-                    Text("\(state.running ? "监视中" : "已暂停") · 已批准 \(state.clickCount) 次")
-                        .font(.system(size: 11))
-                        .foregroundColor(.secondary)
-                        .monospacedDigit()
-                    Spacer()
-                    Button("重置") { state.clickCount = 0 }
-                        .controlSize(.mini)
-                        .buttonStyle(.borderless)
-                        .font(.system(size: 10))
-                        .foregroundColor(.secondary)
-                }
-            }
-
-            if !state.trusted {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 10))
-                        .foregroundColor(.orange)
-                    Text("未授权辅助功能，无法自动批准")
-                        .font(.system(size: 11))
-                        .foregroundColor(.orange)
-                    Spacer()
-                    Button("去授权") { state.requestAccessibilityPermission() }
-                        .controlSize(.mini)
-                        .font(.system(size: 10))
-                }
-                .padding(8)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.12)))
+            HStack {
+                Text("已批准 \(state.clickCount) 次")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+                    .monospacedDigit()
+                Spacer()
+                Button("重置计数") { state.clickCount = 0 }
+                    .controlSize(.mini)
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
             }
 
             Divider()
 
-            // Quick toggles
-            HStack {
-                Text("防自动锁屏")
-                    .font(.system(size: 12))
-                Spacer()
-                Toggle("", isOn: Binding(
-                    get: { state.preventDisplaySleep },
-                    set: { v in
-                        state.preventDisplaySleep = v
-                        if state.running { state.setDisplaySleepPrevention(v) }
-                    }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-            }
-
-            HStack {
-                Text("后台自动切换")
-                    .font(.system(size: 12))
-                Spacer()
-                Toggle("", isOn: $state.autoSwitchBackground)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-            }
-
-            HStack {
-                Text("命令文件中继")
-                    .font(.system(size: 12))
-                Spacer()
-                Toggle("", isOn: $state.bridgeOn)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-            }
-
-            HStack {
-                Text("在 Dock 显示图标")
-                    .font(.system(size: 12))
-                Spacer()
-                Toggle("", isOn: $state.showInDock)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-            }
+            popoverToggle("防自动锁屏", isOn: Binding(
+                get: { state.preventDisplaySleep },
+                set: { enabled in
+                    state.preventDisplaySleep = enabled
+                    if state.running { state.setDisplaySleepPrevention(enabled) }
+                }
+            ))
+            popoverToggle("后台自动切换", isOn: $state.autoSwitchBackground)
+            popoverToggle("命令文件中继", isOn: $state.bridgeOn)
+            popoverToggle("在 Dock 显示图标", isOn: $state.showInDock)
 
             Divider()
 
-            // Actions
             VStack(spacing: 4) {
                 popoverActionRow(
-                    title: state.running ? "暂停监视" : "开始监视",
-                    icon: state.running ? "pause.fill" : "play.fill",
-                    disabled: !state.running && !state.trusted
+                    title: "复制中继协议说明", icon: "doc.on.doc",
+                    feedback: state.protocolCopyFeedback?.title
                 ) {
-                    state.toggleRunning()
-                }
-
-                popoverActionRow(title: "复制中继协议说明", icon: "doc.on.doc") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(bridgeProtocolText(), forType: .string)
-                    state.appendLog(.system, "中继协议说明已复制到剪贴板")
+                    state.copyBridgeProtocol()
                 }
 
                 HStack(spacing: 4) {
@@ -820,10 +706,77 @@ struct MenuBarPopoverView: View {
         .padding(14)
         .frame(width: 252)
         .fixedSize(horizontal: false, vertical: true)
-        .onChange(of: state.trusted) { _ in onResize() }
+        .onChange(of: state.monitorStatus) { _ in onResize() }
+        .onChange(of: state.protocolCopyFeedback?.title) { _ in onResize() }
     }
 
-    private func popoverActionRow(title: String, icon: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
+    private var monitorHeader: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("GeminiApprover")
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer()
+                Text("v" + appVersionString())
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.primary.opacity(0.08)))
+            }
+
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(state.monitorStatus.tint)
+                    .frame(width: 7, height: 7)
+                    .accessibilityHidden(true)
+                Text(state.monitorStatus.title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Text(state.monitorStatus.detail)
+                .font(.system(size: 11))
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            monitorAction
+        }
+    }
+
+    @ViewBuilder
+    private var monitorAction: some View {
+        let button = Button(action: state.performMonitorAction) {
+            Label(state.monitorStatus.actionTitle, systemImage: state.monitorStatus.actionSymbol)
+                .labelStyle(.titleAndIcon)
+                .font(.system(size: 12, weight: .medium))
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .controlSize(.small)
+
+        if state.monitorStatus.actionIsPrimary {
+            button.buttonStyle(.borderedProminent)
+        } else {
+            button.buttonStyle(.bordered)
+        }
+    }
+
+    private func popoverToggle(_ title: String, isOn: Binding<Bool>) -> some View {
+        HStack {
+            Text(title)
+                .font(.system(size: 12))
+                .accessibilityHidden(true)
+            Spacer()
+            Toggle(title, isOn: isOn)
+                .labelsHidden()
+                .accessibilityLabel(title)
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+        }
+    }
+
+    private func popoverActionRow(
+        title: String, icon: String, feedback: String? = nil, action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             HStack(spacing: 8) {
                 Image(systemName: icon)
@@ -831,7 +784,13 @@ struct MenuBarPopoverView: View {
                     .font(.system(size: 11))
                 Text(title)
                     .font(.system(size: 12))
-                Spacer()
+                Spacer(minLength: 0)
+                if let feedback {
+                    Text(feedback)
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
@@ -839,8 +798,8 @@ struct MenuBarPopoverView: View {
             .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.05)))
         }
         .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.45 : 1.0)
+        .accessibilityLabel(title)
+        .accessibilityValue(feedback ?? "")
     }
 }
 
@@ -904,13 +863,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func updateStatusItemIcon() {
         guard let button = statusItem?.button else { return }
-        let symbolName = state.running ? "checkmark.shield.fill" : "shield"
+        let status = state.monitorStatus
+        let symbolName = status == .monitoring ? "checkmark.shield.fill" : "shield"
         let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "GeminiApprover")
         img?.isTemplate = true
         button.image = img
-        button.toolTip = state.running
-            ? "GeminiApprover：监视中（已批准 \(state.clickCount) 次）"
-            : "GeminiApprover：已暂停"
+        button.toolTip = "GeminiApprover · \(status.title) · 已批准\(state.clickCount)次"
     }
 
     @objc private func togglePopover(_ sender: Any?) {

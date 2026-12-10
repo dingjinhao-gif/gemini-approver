@@ -18,14 +18,19 @@ private final class FakeAX: ApprovalAccessibility {
 
     let window = Element("window", role: kAXWindowRole)
     let outline = Element("sidebar", role: kAXOutlineRole)
+    var geminiIsRunning = true
+    var windowIsAvailable = true
     var presses: [String] = []
     var beforeRead: (Element, String) -> Void = { _, _ in }
     var beforeWindow: () -> Void = {}
 
     init() { window.children = [outline] }
 
-    func connect() -> Bool { true }
-    func mainWindow() -> Element? { beforeWindow(); return window }
+    func connect() -> Bool { geminiIsRunning }
+    func mainWindow() -> Element? {
+        beforeWindow()
+        return windowIsAvailable ? window : nil
+    }
     func attribute<T>(_ element: Element, _ name: String) -> T? {
         beforeRead(element, name)
         if name == kAXRoleAttribute { return element.role as? T }
@@ -69,6 +74,28 @@ private func watcher(
     let core = ApproverCore(accessibility: ax, control: control, isTrusted: isTrusted,
                             switchInterval: 0, retryInterval: 0)
     return (core, control.snapshot()!)
+}
+
+private func testMonitorAvailabilityFollowsGeminiAndWindow() {
+    let ax = FakeAX()
+    let (core, snapshot) = watcher(ax)
+
+    ax.geminiIsRunning = false
+    ax.windowIsAvailable = false
+    precondition(core.cycle(snapshot).availability == .geminiNotRunning)
+
+    ax.geminiIsRunning = true
+    precondition(core.cycle(snapshot).availability == .waitingForWindow)
+
+    ax.windowIsAvailable = true
+    precondition(core.cycle(snapshot).availability == .windowAvailable)
+
+    ax.windowIsAvailable = false
+    precondition(core.cycle(snapshot).availability == .waitingForWindow)
+
+    ax.geminiIsRunning = false
+    precondition(core.cycle(snapshot).availability == .geminiNotRunning)
+    precondition(ax.presses.isEmpty)
 }
 
 private func testLabels() {
@@ -276,6 +303,7 @@ private func testCountsAndPermission() {
 @main
 struct ApprovalTests {
     static func main() {
+        testMonitorAvailabilityFollowsGeminiAndWindow()
         testLabels()
         testPauseAndRestartWhileReadingButton()
         testBackgroundToggleWhileSwitching()
@@ -288,6 +316,6 @@ struct ApprovalTests {
         testUserChangesSelection()
         testDelayedActivation()
         testCountsAndPermission()
-        print("12 组自动审批回归测试通过")
+        print("13 组自动审批回归测试通过")
     }
 }
