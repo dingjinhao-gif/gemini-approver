@@ -39,7 +39,7 @@ struct GeminiApproverCLI {
                 previousStatus = result.status
                 log(result.status)
             }
-            Thread.sleep(forTimeInterval: result.connected ? 1.5 : 5)
+            Thread.sleep(forTimeInterval: result.availability == .geminiNotRunning ? 5 : 1.5)
         }
     }
 }
