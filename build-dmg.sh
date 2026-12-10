@@ -4,7 +4,11 @@ set -e
 cd "$(dirname "$0")"
 APP="$HOME/Applications/Gemini批准助手.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-swiftc -O -parse-as-library app-src/GeminiApprover.swift -o "$APP/Contents/MacOS/GeminiApprover"
+app_sources=()
+for source in app-src/*.swift; do
+    [[ "$source" == app-src/axtool.swift ]] || app_sources+=("$source")
+done
+swiftc -O -parse-as-library "${app_sources[@]}" -o "$APP/Contents/MacOS/GeminiApprover"
 swiftc -O app-src/axtool.swift -o bin/axtool || echo "axtool build failed"
 cp app-src/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cat > "$APP/Contents/Info.plist" <<'PLIST'

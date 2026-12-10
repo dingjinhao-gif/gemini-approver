@@ -1,4 +1,11 @@
 #!/bin/bash
-# 重新编译（源码改动后或二进制丢失时）
-cd "$(dirname "$0")"
-swiftc -O gemini_v3.swift -o gemini_v3 && echo "build ok"
+set -euo pipefail
+cd -P "$(dirname "$0")"
+
+build_dir=$(mktemp -d "$PWD/.gemini_v3-build.XXXXXX")
+trap 'rm -rf -- "$build_dir"' EXIT
+trap 'exit 1' HUP INT TERM
+swiftc -O -parse-as-library -target "$(uname -m)-apple-macosx12.0" \
+    app-src/ApproverCore.swift gemini_v3.swift -o "$build_dir/gemini_v3"
+mv -f "$build_dir/gemini_v3" gemini_v3
+echo "已编译 gemini_v3"
