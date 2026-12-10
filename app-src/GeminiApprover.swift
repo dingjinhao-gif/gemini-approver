@@ -243,215 +243,7 @@ func appVersionString() -> String {
 }
 
 
-// MARK: - Command bridge (file relay)
-
-/// 文件中继：Gemini 沙箱无法执行的命令，写入 ~/gemini-bridge/inbox/*.request.json，
-/// 这里执行后把结果写到 outbox/*.result.json，Gemini 自行读取。
-class BridgeWatcher {
-    let root = NSHomeDirectory() + "/gemini-bridge"
-    var inbox: String { root + "/inbox" }
-    var outbox: String { root + "/outbox" }
-    var doneDir: String { root + "/done" }
-    var onLog: (LogKind, String) -> Void = { _, _ in }
-    private var thread: Thread?
-    private var runningFlag = false
-    private let fm = FileManager.default
-
-    func ensureDirs() {
-        for d in [inbox, outbox, doneDir] {
-            try? fm.createDirectory(atPath: d, withIntermediateDirectories: true)
-        }
-    }
-
-    func start() {
-        runningFlag = true
-        ensureDirs()
-        guard thread == nil || !(thread!.isExecuting) else { return }
-        thread = Thread { [weak self] in
-            guard let self = self else { return }
-            while !Thread.current.isCancelled {
-                if self.runningFlag {
-                    autoreleasepool { self.scanOnce() }
-                }
-                Thread.sleep(forTimeInterval: 1.5)
-            }
-        }
-        thread?.stackSize = 1 << 20
-        thread?.start()
-        onLog(.bridge, "命令中继已启动，监听 " + inbox)
-    }
-
-    func stop() {
-        runningFlag = false
-        onLog(.bridge, "命令中继已停止")
-    }
-
-    func isActive() -> Bool { runningFlag }
-
-    func scanOnce() {
-        guard let files = try? fm.contentsOfDirectory(atPath: inbox) else { return }
-        for f in files where f.hasSuffix(".request.json") {
-            let src = inbox + "/" + f
-            // claim: move to done first to avoid double execution
-            let dst = doneDir + "/" + f
-            try? fm.removeItem(atPath: dst)
-            do {
-                try fm.moveItem(atPath: src, toPath: dst)
-            } catch { continue }
-            executeRequest(file: dst, base: String(f.dropLast(".request.json".count)))
-        }
-    }
-
-    func executeRequest(file: String, base: String) {
-        Thread.detachNewThread { [weak self] in
-            guard let self = self else { return }
-            autoreleasepool { self.runAndReport(file: file, base: base) }
-        }
-    }
-
-    private func jsonEscapeDict(_ dict: [String: Any]) -> Data? {
-        try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted])
-    }
-
-    func runAndReport(file: String, base: String) {
-        var cmd = ""
-        var cwd = NSHomeDirectory()
-        var timeout: Double = 300
-        var parseError: String?
-        if let data = fm.contents(atPath: file),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            cmd = obj["cmd"] as? String ?? ""
-            if let c = obj["cwd"] as? String, !c.isEmpty { cwd = c }
-            if let t = obj["timeout"] as? Double, t > 0 { timeout = min(t, 3600) }
-            if let t = obj["timeout"] as? Int, t > 0 { timeout = min(Double(t), 3600) }
-        } else {
-            parseError = "请求文件不是合法 JSON"
-        }
-        if cmd.isEmpty && parseError == nil { parseError = "缺少 cmd 字段" }
-
-        let shortCmd = cmd.count > 60 ? String(cmd.prefix(60)) + "…" : cmd
-        if let err = parseError {
-            onLog(.warning, "中继请求 \(base) 无效：\(err)")
-            writeResult(base: base, dict: [
-                "exit_code": -1, "stdout": "", "stderr": err,
-                "duration_sec": 0, "timed_out": false
-            ])
-            return
-        }
-        onLog(.bridge, "中继执行 [\(base)]: \(shortCmd)")
-
-        let startTime = Date()
-        // posix_spawn + SETPGROUP: bash 自成进程组组长，超时可连根杀掉整棵进程树
-        var outFDs: [Int32] = [0, 0]
-        var errFDs: [Int32] = [0, 0]
-        pipe(&outFDs)
-        pipe(&errFDs)
-        let outRead = FileHandle(fileDescriptor: outFDs[0], closeOnDealloc: true)
-        let errRead = FileHandle(fileDescriptor: errFDs[0], closeOnDealloc: true)
-
-        var attrs: posix_spawnattr_t? = nil
-        posix_spawnattr_init(&attrs)
-        posix_spawnattr_setpgroup(&attrs, 0)
-        posix_spawnattr_setflags(&attrs, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT))
-        var actions: posix_spawn_file_actions_t? = nil
-        posix_spawn_file_actions_init(&actions)
-        posix_spawn_file_actions_adddup2(&actions, outFDs[1], STDOUT_FILENO)
-        posix_spawn_file_actions_adddup2(&actions, errFDs[1], STDERR_FILENO)
-        posix_spawn_file_actions_addchdir_np(&actions, cwd)
-        var cArgs: [UnsafeMutablePointer<CChar>?] = [strdup("/bin/bash"), strdup("-c"), strdup(cmd), nil]
-        // envp 传 nil 在 macOS 上不会继承父进程环境，必须从 ProcessInfo 显式构造
-        let env = ProcessInfo.processInfo.environment
-        var cEnv: [UnsafeMutablePointer<CChar>?] = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
-        var pid = pid_t()
-        let spawnRc = posix_spawn(&pid, "/bin/bash", &actions, &attrs, &cArgs, &cEnv)
-        for a in cArgs { free(a) }
-        for e in cEnv { free(e) }
-        posix_spawnattr_destroy(&attrs)
-        posix_spawn_file_actions_destroy(&actions)
-        close(outFDs[1])
-        close(errFDs[1])
-
-        guard spawnRc == 0 else {
-            close(outFDs[0]); close(errFDs[0])
-            writeResult(base: base, dict: [
-                "exit_code": -1, "stdout": "", "stderr": "启动失败: posix_spawn rc=\(spawnRc)",
-                "duration_sec": 0, "timed_out": false
-            ])
-            onLog(.warning, "中继 [\(base)] 启动失败")
-            return
-        }
-
-        var outData = Data()
-        var errData = Data()
-        let group = DispatchGroup()
-        group.enter()
-        DispatchQueue.global().async {
-            outData = outRead.readDataToEndOfFile()
-            group.leave()
-        }
-        group.enter()
-        DispatchQueue.global().async {
-            errData = errRead.readDataToEndOfFile()
-            group.leave()
-        }
-
-        // timeout watchdog: waitpid 轮询，超时先 SIGTERM 整组，2 秒后 SIGKILL 整组
-        var timedOut = false
-        var status = Int32(0)
-        let deadline = startTime.addingTimeInterval(timeout)
-        while true {
-            if waitpid(pid, &status, WNOHANG) != 0 { break }
-            if Date() > deadline {
-                timedOut = true
-                kill(-pid, SIGTERM)
-                Thread.sleep(forTimeInterval: 2)
-                if waitpid(pid, &status, WNOHANG) == 0 {
-                    kill(-pid, SIGKILL)
-                    for _ in 0..<30 {
-                        if waitpid(pid, &status, WNOHANG) != 0 { break }
-                        Thread.sleep(forTimeInterval: 0.1)
-                    }
-                }
-                break
-            }
-            Thread.sleep(forTimeInterval: 0.2)
-        }
-        _ = group.wait(timeout: .now() + 5)
-
-        let duration = Date().timeIntervalSince(startTime)
-        let maxLen = 65536
-        var outStr = String(data: outData, encoding: .utf8) ?? ""
-        var errStr = String(data: errData, encoding: .utf8) ?? ""
-        if outStr.count > maxLen { outStr = String(outStr.suffix(maxLen)) + "\n[stdout 截断到末尾64KB]" }
-        if errStr.count > maxLen { errStr = String(errStr.suffix(maxLen)) + "\n[stderr 截断到末尾64KB]" }
-
-        // WIFEXITED/WEXITSTATUS 手工展开；被信号杀死按 bash 惯例 128+sig
-        let exitCode: Int
-        if (status & 0x7f) == 0 {
-            exitCode = Int((status >> 8) & 0xff)
-        } else {
-            exitCode = 128 + Int(status & 0x7f)
-        }
-        writeResult(base: base, dict: [
-            "exit_code": exitCode,
-            "stdout": outStr,
-            "stderr": errStr,
-            "duration_sec": round(duration * 100) / 100,
-            "timed_out": timedOut
-        ])
-        let statusText = timedOut ? "超时" : "exit=\(exitCode)"
-        onLog(.bridge, "中继完成 [\(base)] \(statusText) \(Int(duration))s")
-    }
-
-    func writeResult(base: String, dict: [String: Any]) {
-        guard let data = jsonEscapeDict(dict) else { return }
-        let tmp = outbox + "/" + base + ".result.json.tmp"
-        let final = outbox + "/" + base + ".result.json"
-        fm.createFile(atPath: tmp, contents: data)
-        try? fm.removeItem(atPath: final)
-        try? fm.moveItem(atPath: tmp, toPath: final)
-    }
-}
+// MARK: - Command bridge protocol
 
 /// 复制给 Gemini 对话的中继协议说明
 func bridgeProtocolText() -> String {
@@ -468,14 +260,12 @@ func bridgeProtocolText() -> String {
 你无法直接在本机终端执行的命令（涉及钥匙串、~/Applications、系统签名、git push 等受限操作），
 不要叫用户手动跑，改用文件中继：
 
-1. 写请求文件到 ~/gemini-bridge/inbox/，文件名 <对话标识>-<三位递增序号>.request.json
-   （如 qishui-001.request.json）。必须先写同名 .tmp 文件再 mv 改名，保证原子写入。内容：
-   {"cmd": "完整 shell 命令（可加 && 串联）", "cwd": "可选工作目录，默认用户主目录", "timeout": 可选秒数，默认300，最大3600}
-2. 中继服务约 1.5 秒内受理，执行完毕把结果写到 ~/gemini-bridge/outbox/<同名>.result.json：
-   {"exit_code": 进程退出码, "stdout": "标准输出", "stderr": "标准错误", "duration_sec": 耗时, "timed_out": 是否超时}
-   stdout/stderr 超长时各截断保留末尾 64KB。
-3. 写入后自行轮询读取 result 文件（小命令几秒，打包类几分钟，按 timeout 上限等），拿到结果继续工作。
-4. 执行无黑名单，命令按原样跑，写命令前自己审慎检查路径和破坏性操作。
+1. 给每次提交使用新的请求ID，例如「对话标识-递增序号」。先把JSON写到~/gemini-bridge/inbox/<ID>.tmp，再原子改名为<ID>.request.json。cmd必填，cwd默认用户主目录，timeout单位为秒，默认300，最大3600。
+   示例 {\"cmd\": \"pwd\", \"cwd\": \"/tmp\", \"timeout\": 30}
+2. 中继每约1.5秒查看收件箱，最多同时运行4项。超出并发上限的请求在收件箱等待，timeout从任务开始执行时计算。超时会终止该命令所在的进程组。
+3. 只轮询该新ID对应的~/gemini-bridge/outbox/<ID>.result.json。结果包含exit_code、stdout、stderr、duration_sec和timed_out。stdout与stderr各保留末尾最多64KiB的原始数据，超长时会附截断提示；无效UTF-8用替换字符表示。保存大型JSON等完整输出时请直接写文件。
+4. 同名重复请求不会执行，原结果会保留，拒绝信息写到<ID>.reject.json。遇到中继中断或结果缺失时，先核对命令是否已经产生效果，再决定是否用新ID重试。命令会按原样执行，提交前检查工作目录和破坏性操作。
+5. 关闭「命令文件中继」停止领取新请求，已领取的任务继续执行。退出App会中断仍在执行的任务。结果目录暂时不可写时，中继记录失败并重试投递。
 
 ## UI 自动化扩展（axtool，中继命令继承辅助功能权限）
 
@@ -561,8 +351,8 @@ class AppState: ObservableObject {
 
     init() {
         core.autoSwitchBackground = autoSwitchBackground
-        bridge.onLog = { [weak self] kind, msg in
-            self?.appendLog(kind, msg)
+        bridge.setLogger { [weak self] kind, msg in
+            self?.appendLog(kind == .warning ? .warning : .bridge, msg)
         }
         if bridgeOn { bridge.start() }
         core.onApprove = { [weak self] count in
@@ -1337,7 +1127,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        state.setDisplaySleepPrevention(false)
+        state.pause()
+        state.bridge.shutdown()
     }
 }
 
