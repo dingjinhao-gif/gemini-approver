@@ -31,6 +31,8 @@ test "$(diskutil info -plist "$mount_dir" | plutil -extract VolumeName raw -)" =
 test -L "$mount_dir/Applications"
 test "$(readlink "$mount_dir/Applications")" = /Applications
 test -s "$mount_dir/使用说明.txt"
+test "$(GetFileInfo -aC "$mount_dir/使用说明.txt")" = 1
+xattr -p com.apple.ResourceFork "$mount_dir/使用说明.txt" >/dev/null
 cmp "$layout_dir/finder-layout.DS_Store" "$mount_dir/.DS_Store"
 cmp "$layout_dir/install.tiff" "$mount_dir/.background/install.tiff"
 test "$(plutil -extract CFBundleName raw "$plist")" = "$expected_name"

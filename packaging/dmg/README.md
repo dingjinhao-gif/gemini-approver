@@ -4,6 +4,7 @@
 
 - `install.tiff`包含660×420及1320×840两套位图，供普通显示器和Retina显示器使用。DMG里放在`/.background/install.tiff`。
 - `finder-layout.DS_Store`保存Finder的图标位置、窗口尺寸和背景引用。引用绑定到`GeminiApprover`卷名和上述路径。调整DMG文件名或版本号时，可以继续使用同一套布局。
+- `set-guide-icon.swift`给DMG里的使用说明设置小号文档图标。双击文件时仍由用户的默认文本编辑器打开。
 - 普通打包直接使用仓库里的文件。调整图标位置或窗口尺寸时，修改`generate-layout.py`并重新生成布局。
 
 ```sh
