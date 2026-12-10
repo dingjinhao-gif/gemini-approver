@@ -138,6 +138,10 @@ bash tests/verify-package.sh "$output"/*.dmg
 
 ## 更新日志
 
+### v1.6.1
+- **优化菜单栏与主窗口监视体验（#9）**：统一主窗口与菜单栏的 5 种监视状态（等待授权 / 已暂停 / 等待 Gemini 启动 / 等待对话窗口 / 正在监视）；精简菜单栏浮窗布局并放大盾牌图标；启动默认驻留菜单栏、按需打开主窗口；新增窗口先定尺寸再定位与多屏位置记忆。
+- **美化 DMG 拖拽安装界面（#10）**：为 DMG 的 Finder 窗口加入 Retina 浅蓝紫拖拽背景与自定义布局，给 `使用说明.txt` 设置小号自定义文档图标，并扩展 `tests/verify-package.sh` 校验 Finder 资源。
+
 ### v1.6.0
 - **统一英文应用与安装包命名（#1）**：应用包统一为 `GeminiApprover.app`，安装包统一为 `GeminiApprover-<版本号>.dmg`。
 - **通用二进制打包与 CI 验证（#8）**：支持 Apple Silicon（`arm64`）+ Intel（`x86_64`）通用二进制，固定 macOS 12.0 部署目标，内置 `axtool` 至 App 包与 DMG，支持原子替换安装、`--no-install` 与 GitHub Actions 自动回归。
