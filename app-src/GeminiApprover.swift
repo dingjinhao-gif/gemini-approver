@@ -312,6 +312,8 @@ class AppState: ObservableObject {
 // MARK: - Main Window View
 
 struct ContentView: View {
+    static let contentSize = CGSize(width: 460, height: 640)
+
     @ObservedObject var state: AppState
     let timer = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
 
@@ -352,7 +354,7 @@ struct ContentView: View {
             logCard
         }
         .padding(16)
-        .frame(width: 460, height: 640)
+        .frame(width: Self.contentSize.width, height: Self.contentSize.height)
         .background(Color(NSColor.windowBackgroundColor))
         .onReceive(timer) { _ in state.refreshEnvironment() }
         .onAppear { state.refreshEnvironment() }
@@ -826,7 +828,9 @@ private struct MenuPanelButtonStyle: ButtonStyle {
 
 // MARK: - AppDelegate (Main Window + Menu Bar Status Item)
 
-class AppDelegate: NSObject, NSApplicationDelegate {
+class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private static let mainWindowOriginKey = "mainWindowOrigin"
+
     let state = AppState()
     var mainWindow: NSWindow?
     var statusItem: NSStatusItem?
@@ -841,14 +845,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func makeMainWindow() -> NSWindow {
-        let hosting = NSHostingController(rootView: ContentView(state: state))
-        let win = NSWindow(contentViewController: hosting)
-        win.title = "GeminiApprover v" + appVersionString()
-        win.styleMask = [.titled, .closable, .miniaturizable]
-        win.titlebarAppearsTransparent = false
-        win.isReleasedWhenClosed = false
-        win.center()
-        return win
+        let window = NSWindow(
+            contentRect: CGRect(origin: .zero, size: ContentView.contentSize),
+            styleMask: [.titled, .closable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = NSHostingView(rootView: ContentView(state: state))
+        window.title = "GeminiApprover v" + appVersionString()
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        return window
     }
 
     private func setupMenuBar() {
@@ -864,7 +871,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             rootView: MenuBarPopoverView(
                 state: state,
                 onOpenMainWindow: { [weak self] in
-                    self?.menuPanel?.dismiss()
                     self?.showMainWindow()
                 },
                 onQuit: { [weak self] in
@@ -902,13 +908,40 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func showMainWindow() {
-        let window = mainWindow ?? makeMainWindow()
+        let menuScreen = menuPanel.flatMap { $0.isVisible ? $0.screen : nil }
+        menuPanel?.dismiss()
+
+        let existingWindow = mainWindow
+        let window = existingWindow ?? makeMainWindow()
         mainWindow = window
+        if !window.isVisible {
+            let screens = NSScreen.screens
+            let pointer = NSEvent.mouseLocation
+            let preferredScreen = menuScreen ?? screens.first { $0.frame.contains(pointer) } ?? NSScreen.main
+            if let preferredScreen {
+                let savedOrigin = UserDefaults.standard.string(forKey: Self.mainWindowOriginKey).map(NSPointFromString)
+                let origin = MainWindowPlacement.origin(
+                    for: window.frame.size,
+                    savedOrigin: existingWindow?.frame.origin ?? savedOrigin,
+                    preferredScreen: preferredScreen.visibleFrame,
+                    screens: screens.map(\.visibleFrame)
+                )
+                if window.frame.origin != origin {
+                    window.setFrameOrigin(origin)
+                }
+            }
+        }
         if window.isMiniaturized {
             window.deminiaturize(nil)
         }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === mainWindow,
+              window.isVisible, !window.isMiniaturized else { return }
+        UserDefaults.standard.set(NSStringFromPoint(window.frame.origin), forKey: Self.mainWindowOriginKey)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows _: Bool) -> Bool {
