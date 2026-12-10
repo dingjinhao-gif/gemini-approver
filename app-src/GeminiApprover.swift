@@ -1,39 +1,12 @@
 import SwiftUI
 import Cocoa
+import Combine
 import ApplicationServices
 import IOKit.pwr_mgt
 
-// MARK: - AX helpers
-
-func axCopy<T>(_ el: AXUIElement, _ attr: String) -> T? {
-    var v: AnyObject?
-    if AXUIElementCopyAttributeValue(el, attr as CFString, &v) == .success { return v as? T }
-    return nil
-}
-
-func posSize(_ el: AXUIElement) -> (CGPoint, CGSize) {
-    var p = CGPoint.zero, s = CGSize.zero
-    if let pv: AnyObject = axCopy(el, kAXPositionAttribute) { AXValueGetValue(pv as! AXValue, .cgPoint, &p) }
-    if let sv: AnyObject = axCopy(el, kAXSizeAttribute) { AXValueGetValue(sv as! AXValue, .cgSize, &s) }
-    return (p, s)
-}
-
-func findGemini() -> pid_t? {
-    for app in NSWorkspace.shared.runningApplications {
-        if app.bundleIdentifier == "com.google.GeminiMacOS" { return app.processIdentifier }
-    }
-    return nil
-}
-
 // MARK: - Log model
 
-enum LogKind {
-    case foreground
-    case background
-    case warning
-    case system
-    case bridge
-
+extension LogKind {
     var color: Color {
         switch self {
         case .foreground: return Color(NSColor.systemGreen)
@@ -50,191 +23,6 @@ struct LogEntry: Identifiable {
     let time: String
     let kind: LogKind
     let message: String
-}
-
-// MARK: - Watcher core
-
-class ApproverCore {
-    var curPid: pid_t = 0
-    var app: AXUIElement = AXUIElementCreateApplication(0)
-    var pruneFrame = CGRect.zero
-    var pruneOn = false
-    var autoSwitchBackground = true
-
-    var onLog: (LogKind, String, String?) -> Void = { _, _, _ in }
-    var onApprove: (Int) -> Void = { _ in }
-
-    struct ConvItem {
-        var el: AXUIElement
-        var desc: String
-        var name: String
-        var status: String
-    }
-
-    func reconnect() -> Bool {
-        if let pid = findGemini() {
-            if pid != curPid {
-                curPid = pid
-                app = AXUIElementCreateApplication(pid)
-                AXUIElementSetMessagingTimeout(app, 5)
-            }
-            return true
-        }
-        curPid = 0
-        return false
-    }
-
-    func mainWindow() -> AXUIElement? {
-        guard let wins: [AXUIElement] = axCopy(app, kAXWindowsAttribute), !wins.isEmpty else { return nil }
-        return wins[0]
-    }
-
-    func parseConv(_ desc: String) -> (String, String)? {
-        guard let start = desc.firstIndex(of: "“"), let end = desc.lastIndex(of: "”"), end > start else { return nil }
-        let name = String(desc[desc.index(after: start)..<end])
-        let after = desc.index(after: end)
-        var status = ""
-        if after < desc.endIndex {
-            status = String(desc[after...]).replacingOccurrences(of: "，", with: "").trimmingCharacters(in: .whitespaces)
-        }
-        return (name, status)
-    }
-
-    func findOutline(_ el: AXUIElement, depth: Int) -> AXUIElement? {
-        if depth > 25 { return nil }
-        let role: String = axCopy(el, kAXRoleAttribute) ?? ""
-        if role == "AXOutline" { return el }
-        if role == "AXScrollArea" {
-            let (_, s) = posSize(el)
-            if s.width > 300 { return nil }
-        }
-        if role == "AXStaticText" || role == "AXImage" { return nil }
-        guard let kids: [AXUIElement] = axCopy(el, kAXChildrenAttribute) else { return nil }
-        for c in kids {
-            if let f = findOutline(c, depth: depth + 1) { return f }
-        }
-        return nil
-    }
-
-    func scanSidebar(_ win: AXUIElement) -> [ConvItem] {
-        guard let outline = findOutline(win, depth: 0) else { return [] }
-        var items: [ConvItem] = []
-        func walk(_ el: AXUIElement, depth: Int) {
-            if depth > 12 { return }
-            let role: String = axCopy(el, kAXRoleAttribute) ?? ""
-            if role == "AXButton" {
-                let d: String = axCopy(el, "AXDescription") ?? ""
-                if let (name, status) = parseConv(d) {
-                    items.append(ConvItem(el: el, desc: d, name: name, status: status))
-                }
-                return
-            }
-            if role == "AXStaticText" || role == "AXImage" { return }
-            guard let kids: [AXUIElement] = axCopy(el, kAXChildrenAttribute) else { return }
-            for c in kids { walk(c, depth: depth + 1) }
-        }
-        walk(outline, depth: 0)
-        return items
-    }
-
-    func needsAttention(_ item: ConvItem) -> Bool {
-        let s = item.status
-        return s.contains("注意") || s.contains("等待") || s.contains("输入")
-    }
-
-    func clickAllows(_ el: AXUIElement, depth: Int, logIndividual: Bool) -> Int {
-        if depth > 80 { return 0 }
-        var n = 0
-        let role: String = axCopy(el, kAXRoleAttribute) ?? ""
-        if role == "AXStaticText" || role == "AXImage" { return 0 }
-        if pruneOn && depth > 0 && role != "AXWindow" && role != "AXButton" {
-            let (p, s) = posSize(el)
-            let r = CGRect(origin: p, size: s)
-            if s.width <= 0 || s.height <= 0 || !r.intersects(pruneFrame) { return 0 }
-        }
-        if role == "AXButton" {
-            let d: String = axCopy(el, "AXDescription") ?? ""
-            if (d.contains("允许") || d.localizedCaseInsensitiveContains("allow")) &&
-               (d.contains("快捷键") || d == "允许" || d.lowercased() == "allow") {
-                let (p, _) = posSize(el)
-                let err = AXUIElementPerformAction(el, kAXPressAction as CFString)
-                if err == .success {
-                    onApprove(1)
-                    let fileDetail = "点击允许 [\(Int(p.x)),\(Int(p.y))] \(d)"
-                    if logIndividual {
-                        onLog(.foreground, "前台对话 · 自动点击「允许」", fileDetail)
-                    } else {
-                        onLog(.background, "", fileDetail)
-                    }
-                    return 1
-                } else {
-                    onLog(.warning, "点击「允许」失败 (err=\(err.rawValue))", "点击允许失败 err=\(err.rawValue) [\(Int(p.x)),\(Int(p.y))] \(d)")
-                    return 0
-                }
-            }
-            return 0
-        }
-        guard let kids: [AXUIElement] = axCopy(el, kAXChildrenAttribute) else { return 0 }
-        for c in kids { n += clickAllows(c, depth: depth + 1, logIndividual: logIndividual) }
-        return n
-    }
-
-    /// One polling cycle; returns (status string, geminiConnected)
-    func cycle() -> (String, Bool) {
-        if !reconnect() { return ("Gemini 未运行", false) }
-        var status = "监视中"
-        autoreleasepool {
-            guard let win = mainWindow() else { status = "无窗口"; return }
-            let winTitle: String = axCopy(win, kAXTitleAttribute) ?? ""
-            let needy: [ConvItem] = autoSwitchBackground ? scanSidebar(win).filter { needsAttention($0) } : []
-
-            if needy.isEmpty {
-                let (wp, ws) = posSize(win)
-                pruneFrame = CGRect(origin: wp, size: ws)
-                pruneOn = true
-                let n = clickAllows(win, depth: 0, logIndividual: true)
-                pruneOn = false
-                if n > 0 {
-                    status = "已批准 \(n) 项"
-                }
-            } else {
-                let origName = winTitle.replacingOccurrences(of: "Gemini - ", with: "")
-                var switched = false
-                for item in needy {
-                    let isActive = winTitle.contains(item.name)
-                    if !isActive {
-                        onLog(.background, "", "切换到「\(item.name)」(\(item.status))")
-                        AXUIElementPerformAction(item.el, kAXPressAction as CFString)
-                        Thread.sleep(forTimeInterval: 1.5)
-                        switched = true
-                    }
-                    var totalForItem = 0
-                    for _ in 0..<3 {
-                        guard let w2 = mainWindow() else { break }
-                        pruneOn = false
-                        let n = clickAllows(w2, depth: 0, logIndividual: false)
-                        if n == 0 { break }
-                        totalForItem += n
-                        Thread.sleep(forTimeInterval: 1.0)
-                    }
-                    if totalForItem > 0 {
-                        let uiMsg = isActive
-                            ? "前台「\(item.name)」批准 \(totalForItem) 项"
-                            : "后台「\(item.name)」批准 \(totalForItem) 项并切回"
-                        onLog(.background, uiMsg, "「\(item.name)」批准 \(totalForItem) 个")
-                        status = "已批准·\(item.name)"
-                    }
-                }
-                if switched {
-                    if let origItem = scanSidebar(win).first(where: { origName.contains($0.name) || $0.name == origName }) {
-                        onLog(.background, "", "切回「\(origItem.name)」")
-                        AXUIElementPerformAction(origItem.el, kAXPressAction as CFString)
-                    }
-                }
-            }
-        }
-        return (status, true)
-    }
 }
 
 func appVersionString() -> String {
@@ -298,7 +86,7 @@ func bridgeProtocolText() -> String {
 // MARK: - UI state
 
 class AppState: ObservableObject {
-    @Published var running = false
+    @Published private(set) var running = false
     @Published var trusted = AXIsProcessTrusted()
     @Published var geminiConnected = (findGemini() != nil)
     @Published var statusLine = "已暂停"
@@ -307,15 +95,17 @@ class AppState: ObservableObject {
     @Published var preventDisplaySleep = true
     @Published var autoSwitchBackground = true {
         didSet {
-            core.autoSwitchBackground = autoSwitchBackground
+            approvalControl.setAutoSwitchBackground(autoSwitchBackground)
             appendLog(.system, autoSwitchBackground ? "已开启后台对话自动切换批准" : "已关闭后台对话自动切换（仅监视前台）")
         }
     }
     @Published var powerAssertionOn = false
 
-    let core = ApproverCore()
+    private let approvalControl = ApprovalRunControl()
+    private let approvalQueue = DispatchQueue(label: "gemini-approver.approval", qos: .utility)
+    private var approvalTimer: DispatchSourceTimer?
+    private let core: ApproverCore<GeminiAccessibility>
     let bridge = BridgeWatcher()
-    var thread: Thread?
     private let fileLog = FileLog(url: FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("gemini-approver/app.log"))
     var powerAssertion: IOPMAssertionID = 0
@@ -351,7 +141,9 @@ class AppState: ObservableObject {
     }()
 
     init() {
-        core.autoSwitchBackground = autoSwitchBackground
+        core = ApproverCore(
+            accessibility: GeminiAccessibility(), control: approvalControl, isTrusted: AXIsProcessTrusted
+        )
         bridge.setLogger { [weak self] kind, msg in
             self?.appendLog(kind == .warning ? .warning : .bridge, msg)
         }
@@ -376,12 +168,13 @@ class AppState: ObservableObject {
                 &id)
             if ok == kIOReturnSuccess {
                 powerAssertion = id
-                DispatchQueue.main.async { self.powerAssertionOn = true }
+                powerAssertionOn = true
                 appendLog(.system, "已开启防屏幕睡眠断言")
             }
         } else if !on && powerAssertionOn {
             IOPMAssertionRelease(powerAssertion)
-            DispatchQueue.main.async { self.powerAssertionOn = false }
+            powerAssertion = 0
+            powerAssertionOn = false
             appendLog(.system, "已恢复系统屏幕休眠")
         }
     }
@@ -433,31 +226,42 @@ class AppState: ObservableObject {
 
     func start() {
         guard !running else { return }
+        trusted = AXIsProcessTrusted()
+        guard trusted else { return }
+        approvalControl.setRunning(true)
         running = true
         statusLine = "监视中"
         appendLog(.system, "开始监视 Gemini.app")
         setDisplaySleepPrevention(preventDisplaySleep)
-        if thread == nil || !thread!.isExecuting {
-            thread = Thread { [weak self] in
-                guard let self = self else { return }
-                while !Thread.current.isCancelled {
-                    if self.running && AXIsProcessTrusted() {
-                        let (s, connected) = self.core.cycle()
-                        DispatchQueue.main.async {
-                            self.geminiConnected = connected
-                            if self.running { self.statusLine = s }
-                        }
-                    }
-                    Thread.sleep(forTimeInterval: 1.5)
-                }
+        if approvalTimer == nil {
+            let timer = DispatchSource.makeTimerSource(queue: approvalQueue)
+            timer.schedule(deadline: .now(), repeating: .milliseconds(1500))
+            timer.setEventHandler { [weak self] in self?.pollApproval() }
+            approvalTimer = timer
+            timer.resume()
+        }
+    }
+
+    private func pollApproval() {
+        guard let session = approvalControl.snapshot() else { return }
+        guard AXIsProcessTrusted() else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.approvalControl.isCurrent(session) else { return }
+                self.refreshEnvironment()
             }
-            thread?.stackSize = 1 << 20
-            thread?.start()
+            return
+        }
+        let result = autoreleasepool { core.cycle(session) }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.approvalControl.isCurrent(session) else { return }
+            self.geminiConnected = result.connected
+            self.statusLine = result.status
         }
     }
 
     func pause() {
         guard running else { return }
+        approvalControl.setRunning(false)
         running = false
         statusLine = "已暂停"
         appendLog(.system, "已暂停监视")
@@ -470,6 +274,7 @@ class AppState: ObservableObject {
 
     func refreshEnvironment() {
         trusted = AXIsProcessTrusted()
+        if running && !trusted { pause() }
         geminiConnected = (findGemini() != nil)
     }
 
@@ -629,8 +434,8 @@ struct ContentView: View {
                 )
             }
             .buttonStyle(.plain)
-            .disabled(!state.trusted)
-            .opacity(state.trusted ? 1.0 : 0.45)
+            .disabled(!state.running && !state.trusted)
+            .opacity(state.running || state.trusted ? 1.0 : 0.45)
             .keyboardShortcut(.return, modifiers: [])
         }
         .padding(.horizontal, 16)
@@ -962,7 +767,7 @@ struct MenuBarPopoverView: View {
                 popoverActionRow(
                     title: state.running ? "暂停监视" : "开始监视",
                     icon: state.running ? "pause.fill" : "play.fill",
-                    disabled: !state.trusted
+                    disabled: !state.running && !state.trusted
                 ) {
                     state.toggleRunning()
                 }
