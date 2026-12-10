@@ -75,7 +75,7 @@ Gemini 轮询读取 <── ~/gemini-bridge/outbox/<名>.result.json <─┘
 
 从本仓库的Releases页面下载安装包。打开`GeminiApprover-x.x.x.dmg`，将`GeminiApprover.app`拖入`Applications`文件夹。此前发布的安装包内可能仍使用`Gemini批准助手.app`。升级时先退出旧版，确认新版可用后再移除旧App。
 
-> 注：`axtool` 不打包在 `.dmg` 中，若需 UI 自动化能力，clone 仓库后运行 `./build-dmg.sh` 即可一并编译到 `bin/axtool`。
+`axtool`随DMG提供，位于App包内的`Contents/MacOS/axtool`。从源码构建也会生成`bin/axtool`。
 
 ### 2. 首次打开
 
@@ -106,9 +106,17 @@ Gemini 轮询读取 <── ~/gemini-bridge/outbox/<名>.result.json <─┘
 ./build-dmg.sh
 ```
 
-脚本会编译`GeminiApprover`与`bin/axtool`，签名并安装`~/Applications/GeminiApprover.app`，同时生成`GeminiApprover-x.x.x.dmg`。
+脚本在临时目录构建同时支持 Apple Silicon 和 Intel 的 `GeminiApprover.app` 及 `axtool`，校验签名和 DMG 后写出 `GeminiApprover-x.x.x.dmg`，再原子替换安装到 `~/Applications/GeminiApprover.app`。`--no-install` 可以只构建产物。
 
-> 提示：`build-dmg.sh` 默认使用本机钥匙串中的自签名证书 `GeminiApprover Code Signing` 签名，以便重编译升级后辅助功能授权不失效；在其他机器构建时可替换为自己的证书。
+默认签名身份为`GeminiApprover Code Signing`。可通过`GEMINI_APPROVER_SIGN_IDENTITY`指定证书，或使用临时签名运行本地验证。
+
+```bash
+output=$(mktemp -d)
+GEMINI_APPROVER_SIGN_IDENTITY=- GEMINI_APPROVER_OUTPUT_DIR="$output" ./build-dmg.sh --no-install
+bash tests/verify-package.sh "$output"/*.dmg
+```
+
+`GEMINI_APPROVER_OUTPUT_DIR`指定产物目录，`GEMINI_APPROVER_INSTALL_DIR`指定安装目录。GitHub Actions使用相同的命令验证通用DMG、最低系统版本和签名，并运行`tests/check-*.sh`中的回归测试。
 
 ## 仓库结构
 
