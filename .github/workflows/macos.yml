@@ -1,0 +1,27 @@
+name: macOS构建和回归测试
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: 运行回归测试
+        run: bash tests/run.sh
+      - name: 编译命令行监视器
+        run: ./build.sh
+      - name: 构建通用DMG
+        env:
+          GEMINI_APPROVER_SIGN_IDENTITY: "-"
+          GEMINI_APPROVER_OUTPUT_DIR: ${{ runner.temp }}/gemini-approver
+        run: ./build-dmg.sh --no-install
+      - name: 检查DMG内容
+        run: bash tests/verify-package.sh "$RUNNER_TEMP"/gemini-approver/*.dmg
