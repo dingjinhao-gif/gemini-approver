@@ -7,7 +7,11 @@ VERSION=1.5.1
 APP="$HOME/Applications/$APP_NAME.app"
 DMG="$APP_NAME-$VERSION.dmg"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-swiftc -O -parse-as-library app-src/GeminiApprover.swift -o "$APP/Contents/MacOS/$APP_NAME"
+app_sources=()
+for source in app-src/*.swift; do
+    [[ "$source" == app-src/axtool.swift ]] || app_sources+=("$source")
+done
+swiftc -O -parse-as-library "${app_sources[@]}" -o "$APP/Contents/MacOS/$APP_NAME"
 swiftc -O app-src/axtool.swift -o bin/axtool || echo "axtool build failed"
 cp app-src/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cat > "$APP/Contents/Info.plist" <<PLIST
