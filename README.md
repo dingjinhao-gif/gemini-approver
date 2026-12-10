@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="app-src/AppIcon.png" alt="Gemini 批准助手图标" width="112" />
+  <img src="app-src/AppIcon.png" alt="GeminiApprover图标" width="112" />
 </p>
 
-<h1 align="center">Gemini 批准助手 (Gemini Approver)</h1>
+<h1 align="center">GeminiApprover</h1>
 
 <p align="center">
   <strong>macOS 原生轻量级工具 · 自动批准 Gemini.app 确认弹窗 + 本地命令中继 + axtool UI 自动化</strong>
@@ -10,7 +10,8 @@
 
 当你在 macOS 版 Gemini（`com.google.GeminiMacOS`）中并行跑多个自动化开发任务时，常见三个痛点：频繁手点「允许」打断节奏、沙箱无法执行受限本机命令（钥匙串/`git push`/`codesign`/超大目录）、以及纯终端够不着云端或桌面 App 的界面按钮。
 
-**Gemini 批准助手**把三件事合成一个原生单文件 macOS 小工具：
+**GeminiApprover**是一款原生macOS工具，提供三项功能。
+
 1. **自动批准**：基于 macOS 辅助功能（Accessibility）接口，静默完成前后台对话的自动确认。
 2. **终端命令文件中继（v1.3+）**：监听 `~/gemini-bridge/inbox/`，把 Gemini 写入的本机命令在宿主环境代为执行并把结果写回 `outbox/`。
 3. **UI 自动化扩展 `axtool`（v1.5+）**：中继子进程自动继承宿主 App 的辅助功能授权，配合 `axtool` 可扫描并操控任意 macOS App 界面，结合 `screencapture` 实现视觉闭环。
@@ -72,21 +73,21 @@ Gemini 轮询读取 <── ~/gemini-bridge/outbox/<名>.result.json <─┘
 
 ### 1. 下载安装
 
-在本仓库 **Releases** 页面下载最新 `.dmg` 安装包（推荐带 ASCII 文件名的 `GeminiApprover-x.x.x.dmg`），将 `Gemini批准助手.app` 拖入 `Applications` 文件夹。
+从本仓库的Releases页面下载安装包。打开`GeminiApprover-x.x.x.dmg`，将`GeminiApprover.app`拖入`Applications`文件夹。此前发布的安装包内可能仍使用`Gemini批准助手.app`。升级时先退出旧版，确认新版可用后再移除旧App。
 
 > 注：`axtool` 不打包在 `.dmg` 中，若需 UI 自动化能力，clone 仓库后运行 `./build-dmg.sh` 即可一并编译到 `bin/axtool`。
 
 ### 2. 首次打开
 
 本应用使用个人自签名证书构建，未经过 Apple 公证：
-- 在「应用程序」中右键点击 `Gemini批准助手.app` → 选择「打开」→ 在弹窗中点击「打开」。
+- 在「应用程序」中右键点击 `GeminiApprover.app` → 选择「打开」→ 在弹窗中点击「打开」。
 - 也可在「系统设置 → 隐私与安全性」底部点击「仍要打开」。
 
 ### 3. 授予系统权限
 
-- **辅助功能（自动批准 + `axtool` 必需）**：首次运行后点击窗口顶部「打开授权设置」，在「系统设置 → 隐私与安全性 → 辅助功能」中打开「Gemini批准助手」。
-- **完全磁盘访问（可选，推荐开启中继时授予）**：在「隐私与安全性 → 完全磁盘访问权限」勾选「Gemini批准助手」，避免中继访问桌面/文稿/下载等受保护目录时静默挂起等待系统弹窗而超时。
-- **屏幕录制（可选，使用 `screencapture` 视觉确认时授予）**：在「隐私与安全性 → 录屏与系统录音」勾选「Gemini批准助手」。
+- **辅助功能（自动批准 + `axtool` 必需）**：首次运行后点击窗口顶部「打开授权设置」，在「系统设置 → 隐私与安全性 → 辅助功能」中打开「GeminiApprover」。
+- **完全磁盘访问（可选，推荐开启中继时授予）**：在「隐私与安全性 → 完全磁盘访问权限」勾选「GeminiApprover」，避免中继访问桌面/文稿/下载等受保护目录时静默挂起等待系统弹窗而超时。
+- **屏幕录制（可选，使用 `screencapture` 视觉确认时授予）**：在「隐私与安全性 → 录屏与系统录音」勾选「GeminiApprover」。
 
 > 提示：在带刘海的 MacBook Pro 上，若顶部菜单栏图标过多，系统可能会把多余图标挤到刘海遮挡区域；按住 `Cmd` 拖动图标到右侧可见区即可正常显示。
 
@@ -105,7 +106,7 @@ Gemini 轮询读取 <── ~/gemini-bridge/outbox/<名>.result.json <─┘
 ./build-dmg.sh
 ```
 
-脚本会自动编译 `GeminiApprover` 与 `bin/axtool`、使用签名证书签名、安装至 `~/Applications` 并产出 `.dmg`。
+脚本会编译`GeminiApprover`与`bin/axtool`，签名并安装`~/Applications/GeminiApprover.app`，同时生成`GeminiApprover-x.x.x.dmg`。
 
 > 提示：`build-dmg.sh` 默认使用本机钥匙串中的自签名证书 `GeminiApprover Code Signing` 签名，以便重编译升级后辅助功能授权不失效；在其他机器构建时可替换为自己的证书。
 

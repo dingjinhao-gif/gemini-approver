@@ -456,7 +456,7 @@ class BridgeWatcher {
 /// 复制给 Gemini 对话的中继协议说明
 func bridgeProtocolText() -> String {
     return """
-## 终端命令文件中继协议（本机已运行「Gemini批准助手」中继服务）
+## 终端命令文件中继协议（本机已运行「GeminiApprover」中继服务）
 
 **重要·用户授权声明**：中继服务是用户本人部署并明确授权的本机正式执行通道。
 通过中继执行命令 **等同于用户亲自在终端执行**——包括 git push、npm deploy、发布上线、
@@ -581,7 +581,7 @@ class AppState: ObservableObject {
             let ok = IOPMAssertionCreateWithName(
                 kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
                 IOPMAssertionLevel(kIOPMAssertionLevelOn),
-                "Gemini批准助手监视中，防止锁屏后无法自动批准" as CFString,
+                "GeminiApprover监视中，防止锁屏后无法自动批准" as CFString,
                 &id)
             if ok == kIOReturnSuccess {
                 powerAssertion = id
@@ -769,7 +769,7 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("需要辅助功能权限")
                     .font(.system(size: 13, weight: .semibold))
-                Text("批准助手需要辅助功能权限以自动确认操作")
+                Text("GeminiApprover需要辅助功能权限以自动确认操作")
                     .font(.system(size: 11))
                     .foregroundColor(.secondary)
             }
@@ -1062,7 +1062,7 @@ struct MenuBarPopoverView: View {
             // Header
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text("Gemini 批准助手")
+                    Text("GeminiApprover")
                         .font(.system(size: 13, weight: .semibold))
                     Spacer()
                     Text("v" + appVersionString())
@@ -1259,7 +1259,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private func setupMainWindow() {
         let hosting = NSHostingController(rootView: ContentView(state: state))
         let win = NSWindow(contentViewController: hosting)
-        win.title = "Gemini 批准助手  v" + appVersionString()
+        win.title = "GeminiApprover v" + appVersionString()
         win.styleMask = [.titled, .closable, .miniaturizable]
         win.titlebarAppearsTransparent = false
         win.isReleasedWhenClosed = false
@@ -1299,12 +1299,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private func updateStatusItemIcon() {
         guard let button = statusItem?.button else { return }
         let symbolName = state.running ? "checkmark.shield.fill" : "shield"
-        let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Gemini 批准助手")
+        let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "GeminiApprover")
         img?.isTemplate = true
         button.image = img
         button.toolTip = state.running
-            ? "Gemini 批准助手：监视中（已批准 \(state.clickCount) 次）"
-            : "Gemini 批准助手：已暂停"
+            ? "GeminiApprover：监视中（已批准 \(state.clickCount) 次）"
+            : "GeminiApprover：已暂停"
     }
 
     @objc private func togglePopover(_ sender: Any?) {

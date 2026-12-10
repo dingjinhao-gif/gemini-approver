@@ -1,4 +1,4 @@
-# Gemini 批准助手 — 交接文档
+# GeminiApprover交接文档
 
 最后更新：2026-12-09 晚（v1.4.0 已发布并实机验证）
 
@@ -16,7 +16,7 @@ macOS 小工具（单文件 SwiftUI 应用），做两件事：
 
 - GitHub 仓库（公开）：`dingjinhao-gif/gemini-approver`，最新 Release v1.4.0
 - 本机仓库：`~/gemini-approver/`；源码单文件 `app-src/GeminiApprover.swift`（全部逻辑都在这一个文件）
-- 安装位置：`~/Applications/Gemini批准助手.app`（当前 v1.4.0）；运行日志 `~/gemini-approver/app.log`
+- 当前构建安装到`~/Applications/GeminiApprover.app`。旧版v1.4.0的安装名为`Gemini批准助手.app`。运行日志位于`~/gemini-approver/app.log`。
 - 打包：`./build-dmg.sh`（编译→签名→dmg 一条龙，版本号在脚本里改；App 界面版本号从 bundle 动态读）
 - 中继运行目录：`~/gemini-bridge/`（inbox/outbox/done，非仓库）；协议文档 `BRIDGE.md`
 - 中继协议已嵌入 `~/code/custo/AGENTS.md` 和 `~/qishui_work/HANDOFF_LATEST.md`，新会话 Gemini 自己会读到
@@ -83,7 +83,7 @@ macOS 小工具（单文件 SwiftUI 应用），做两件事：
 
 FlClash 代理下大二进制 push 报 HTTP 400/分帧错误。解法：
 `git -c http.postBuffer=2147483648 -c http.version=HTTP/1.1 push`。
-gh 上传中文名 dmg 会被清洗成 `Gemini.-x.x.x.dmg`，须额外传 ASCII 命名副本。
+当前构建生成`GeminiApprover-x.x.x.dmg`，可直接上传。
 
 ## 锁屏边界
 
@@ -102,9 +102,9 @@ gh 上传中文名 dmg 会被清洗成 `Gemini.-x.x.x.dmg`，须额外传 ASCII 
 
 ```bash
 cd ~/gemini-approver
-./build-dmg.sh && open ~/Applications/Gemini批准助手.app   # 改代码后打包安装启动
+./build-dmg.sh && open ~/Applications/GeminiApprover.app   # 改代码后打包安装启动
 git -c http.postBuffer=2147483648 -c http.version=HTTP/1.1 push origin main
-# release：cp 中文.dmg 为 ASCII 名再 gh release create
+# 发布时使用 GeminiApprover-<版本号>.dmg
 # 中继测试：写 ~/gemini-bridge/inbox/x.request.json（先 .tmp 再 mv），1.5s 内出 outbox 结果
 ```
 
