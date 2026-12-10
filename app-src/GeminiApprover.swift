@@ -834,15 +834,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var statusObserver: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(state.showInDock ? .regular : .accessory)
-        setupMainWindow()
         setupMenuBar()
         statusObserver = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.updateStatusItemIcon()
         }
     }
 
-    private func setupMainWindow() {
+    private func makeMainWindow() -> NSWindow {
         let hosting = NSHostingController(rootView: ContentView(state: state))
         let win = NSWindow(contentViewController: hosting)
         win.title = "GeminiApprover v" + appVersionString()
@@ -850,9 +848,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         win.titlebarAppearsTransparent = false
         win.isReleasedWhenClosed = false
         win.center()
-        win.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        self.mainWindow = win
+        return win
     }
 
     private func setupMenuBar() {
@@ -906,16 +902,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func showMainWindow() {
-        if mainWindow == nil {
-            setupMainWindow()
+        let window = mainWindow ?? makeMainWindow()
+        mainWindow = window
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
         }
-        mainWindow?.makeKeyAndOrderFront(nil)
+        window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { showMainWindow() }
-        return true
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows _: Bool) -> Bool {
+        showMainWindow()
+        return false
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -937,7 +935,7 @@ struct GeminiApproverLauncher {
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
-        app.setActivationPolicy(.regular)
+        app.setActivationPolicy(delegate.state.showInDock ? .regular : .accessory)
         app.run()
     }
 }
