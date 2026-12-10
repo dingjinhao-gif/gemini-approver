@@ -93,7 +93,11 @@ codesign --verify --deep --strict "$app"
 
 ln -s /Applications "$stage/image/Applications"
 cp 使用说明.txt "$stage/image/"
-hdiutil create -quiet -volname "$app_name" -srcfolder "$stage/image" \
+swift packaging/dmg/set-guide-icon.swift "$stage/image/使用说明.txt"
+mkdir "$stage/image/.background"
+cp packaging/dmg/install.tiff "$stage/image/.background/"
+cp packaging/dmg/finder-layout.DS_Store "$stage/image/.DS_Store"
+hdiutil create -quiet -fs HFS+ -volname "$app_name" -srcfolder "$stage/image" \
     -format UDZO "$stage/$dmg_name"
 hdiutil verify -quiet "$stage/$dmg_name"
 

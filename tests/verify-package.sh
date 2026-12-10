@@ -7,6 +7,7 @@ if [[ $# != 1 ]]; then
 fi
 
 check_dir=$(mktemp -d "${TMPDIR:-/tmp}/gemini-package-test.XXXXXX")
+layout_dir=$(cd -P "$(dirname "$0")/../packaging/dmg" && pwd)
 mount_dir="$check_dir/mount"
 mounted=false
 cleanup() {
@@ -30,6 +31,10 @@ test "$(diskutil info -plist "$mount_dir" | plutil -extract VolumeName raw -)" =
 test -L "$mount_dir/Applications"
 test "$(readlink "$mount_dir/Applications")" = /Applications
 test -s "$mount_dir/使用说明.txt"
+test "$(GetFileInfo -aC "$mount_dir/使用说明.txt")" = 1
+xattr -p com.apple.ResourceFork "$mount_dir/使用说明.txt" >/dev/null
+cmp "$layout_dir/finder-layout.DS_Store" "$mount_dir/.DS_Store"
+cmp "$layout_dir/install.tiff" "$mount_dir/.background/install.tiff"
 test "$(plutil -extract CFBundleName raw "$plist")" = "$expected_name"
 test "$(plutil -extract CFBundleDisplayName raw "$plist")" = "$expected_name"
 test "$(plutil -extract CFBundleExecutable raw "$plist")" = GeminiApprover
@@ -48,4 +53,4 @@ for name in GeminiApprover axtool; do
 done
 
 codesign --verify --deep --strict "$app"
-echo "DMG包结构、签名和macOS部署目标检查通过"
+echo "DMG包结构、Finder界面资源、签名和macOS部署目标检查通过"
