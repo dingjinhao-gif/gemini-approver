@@ -469,6 +469,32 @@ func bridgeProtocolText() -> String {
    stdout/stderr 超长时各截断保留末尾 64KB。
 3. 写入后自行轮询读取 result 文件（小命令几秒，打包类几分钟，按 timeout 上限等），拿到结果继续工作。
 4. 执行无黑名单，命令按原样跑，写命令前自己审慎检查路径和破坏性操作。
+
+## UI 自动化扩展（axtool，中继命令继承辅助功能权限）
+
+中继执行的命令自动继承本机的辅助功能授权，可操控任意 App 的界面。
+工具位于 ~/gemini-approver/bin/axtool，用法：
+
+- 扫描界面元素：`axtool scan --bundle <bundleId> [--depth N] [--all]`
+  输出 JSON 数组（role/desc/title/value/坐标/尺寸）。--all 包含静态文本和图片（可读界面文字内容）
+- 点击元素：`axtool click --bundle <bundleId> --match "文字" [--index N]`
+  匹配 desc/title/value，点第一个（或第 N 个）中心位置
+- 坐标点击：`axtool clickxy x y`（scan 输出里有坐标）
+- 悬停：`axtool hover x y`（用于触发悬停才显示的按钮，如图片下载按钮）
+- 键盘输入：`axtool type "文本"`；特殊键 `axtool key return|tab|esc|delete|space|up|down|left|right [--cmd] [--shift]`
+- 拖拽：`axtool drag x1 y1 x2 y2`
+- Gemini 自己的 bundleId 是 com.google.GeminiMacOS；浏览器 Safari=com.apple.Safari，Chrome=com.google.Chrome
+
+典型流程：scan 找元素坐标 → 需要时先 hover 再 click/clickxy。多步操作可以 && 串联写进一个 cmd，步间加 sleep。
+
+## 截屏（视觉读取）
+
+授权屏幕录制后可用：`screencapture -x /tmp/shot.png`（全屏）或 `screencapture -x -l <windowid> /tmp/shot.png`。
+截屏后你可以读取图片文件做视觉确认。获取窗口 id：`axtool scan` 后按位置推断，或用 CGWindowList 工具。
+
+## 剪贴板
+
+`pbpaste` 读剪贴板，`echo xxx | pbcopy` 写剪贴板，直接可用。
 """
 }
 

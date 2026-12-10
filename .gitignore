@@ -1,6 +1,7 @@
-*.log
 *.dmg
-gemini_v3
-app.log
+*.log
 .DS_Store
+app.log
+bin/
 gemini-code-*.swift
+gemini_v3

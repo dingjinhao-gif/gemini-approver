@@ -107,3 +107,23 @@ git -c http.postBuffer=2147483648 -c http.version=HTTP/1.1 push origin main
 # release：cp 中文.dmg 为 ASCII 名再 gh release create
 # 中继测试：写 ~/gemini-bridge/inbox/x.request.json（先 .tmp 再 mv），1.5s 内出 outbox 结果
 ```
+
+## 2026-12-10 v1.5.0 UI 自动化体系(axtool)
+
+- **起因**:Gemini 生成的图片在云端聊天窗,需点界面下载按钮——shell 够不着 UI,中继覆盖不了。
+- **关键突破(已实证)**:中继执行的命令作为批准助手的子进程,**继承其辅助功能授权**
+  (TCC 按责任进程归属,子进程默认归属父进程)。`AXIsProcessTrusted=true` 在子进程内成立。
+- **axtool**(`app-src/axtool.swift` → 构建到 `bin/axtool`,build-dmg.sh 自动编译):
+  scan(界面元素 JSON,`--all` 含静态文本)/ click(优先 AXPress 不抢焦点,失败退坐标)/
+  clickxy / hover(悬停态按钮) / type(unicode 逐字符) / key(特殊键+修饰键) / drag。
+  click 的 AXPress 依赖 collect() 时平行记录的 axEls 数组引用。
+- **权限两件套已一次性授予**:完全磁盘访问(TCC 目录全通,实测 Documents 可读了)+
+  屏幕录制(screencapture 已能出真实截图)。注意:未授权时 `ls ~/Documents` 这类命令会
+  **静默挂住等系统弹窗**,中继表现为超时——排查权限问题先看这个特征。
+- **协议文档四处同步**:应用内复制文本(bridgeProtocolText)= BRIDGE.md(脚本提取同步)=
+  custo AGENTS.md + qishui HANDOFF_LATEST.md(第 5/6/7 条新增段)。BRIDGE.md 现在是从
+  swift 源码提取生成的,改协议只改 bridgeProtocolText() 一处。
+- 项目文档嵌入段标题是 `## 终端命令文件中继(本机已部署,沙箱受限操作必走此路)`,更新时认这个锚。
+- 待办/边界:sudo 仍不行(无密码通道,除非配 NOPASSWD);keychain 逐项授权弹窗、
+  生物识别/Apple ID 操作无法自动;axtool 不分发在 dmg 里(在仓库 bin/,别的机器需自行构建)。
+- 一夜实战:Gemini 已通过中继跑了 80+ 命令(custoplan-001~054、ncm-001~022、approver-002),零故障。

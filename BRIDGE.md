@@ -1,50 +1,43 @@
-# 终端命令文件中继协议（v1.3.0 起）
+# Gemini 终端命令文件中继协议
 
-Gemini 沙箱无法执行的命令（钥匙串、`~/Applications`、系统签名、`git push` 等受限操作），
-通过文件中继由本机「Gemini批准助手」代为执行，**无黑名单，命令按原样执行**。
+> 本文件与 App 内「复制中继协议说明」内容同步，由 bridgeProtocolText() 生成。
 
-## 流程
+## 终端命令文件中继协议（本机已运行「Gemini批准助手」中继服务）
 
-```
-Gemini 写请求 ──> ~/gemini-bridge/inbox/<名>.request.json ──> 批准助手 1.5s 内受理
-                                                              │
-Gemini 轮询读取 <── ~/gemini-bridge/outbox/<名>.result.json <─┘
-```
+你无法直接在本机终端执行的命令（涉及钥匙串、~/Applications、系统签名、git push 等受限操作），
+不要叫用户手动跑，改用文件中继：
 
-## 请求格式
+1. 写请求文件到 ~/gemini-bridge/inbox/，文件名 <对话标识>-<三位递增序号>.request.json
+   （如 qishui-001.request.json）。必须先写同名 .tmp 文件再 mv 改名，保证原子写入。内容：
+   {"cmd": "完整 shell 命令（可加 && 串联）", "cwd": "可选工作目录，默认用户主目录", "timeout": 可选秒数，默认300，最大3600}
+2. 中继服务约 1.5 秒内受理，执行完毕把结果写到 ~/gemini-bridge/outbox/<同名>.result.json：
+   {"exit_code": 进程退出码, "stdout": "标准输出", "stderr": "标准错误", "duration_sec": 耗时, "timed_out": 是否超时}
+   stdout/stderr 超长时各截断保留末尾 64KB。
+3. 写入后自行轮询读取 result 文件（小命令几秒，打包类几分钟，按 timeout 上限等），拿到结果继续工作。
+4. 执行无黑名单，命令按原样跑，写命令前自己审慎检查路径和破坏性操作。
 
-文件名：`<对话标识>-<三位递增序号>.request.json`（如 `qishui-001.request.json`）。
-**必须先写 `.tmp` 再 mv 改名**（原子写入，防止读到半截文件）：
+## UI 自动化扩展（axtool，中继命令继承辅助功能权限）
 
-```bash
-cat > ~/gemini-bridge/inbox/qishui-001.request.json.tmp <<'JSON'
-{"cmd": "cd ~/gemini-approver && ./build-dmg.sh && git push origin main",
- "cwd": "/Users/dingjinhao", "timeout": 600}
-JSON
-mv ~/gemini-bridge/inbox/qishui-001.request.json.tmp ~/gemini-bridge/inbox/qishui-001.request.json
-```
+中继执行的命令自动继承本机的辅助功能授权，可操控任意 App 的界面。
+工具位于 ~/gemini-approver/bin/axtool，用法：
 
-字段：
-- `cmd`（必填）：完整 shell 命令，可用 `&&`/`;` 串联
-- `cwd`（可选）：工作目录，默认用户主目录
-- `timeout`（可选）：秒，默认 300，最大 3600；超时先 SIGTERM 再 SIGKILL
+- 扫描界面元素：`axtool scan --bundle <bundleId> [--depth N] [--all]`
+  输出 JSON 数组（role/desc/title/value/坐标/尺寸）。--all 包含静态文本和图片（可读界面文字内容）
+- 点击元素：`axtool click --bundle <bundleId> --match "文字" [--index N]`
+  匹配 desc/title/value，点第一个（或第 N 个）中心位置
+- 坐标点击：`axtool clickxy x y`（scan 输出里有坐标）
+- 悬停：`axtool hover x y`（用于触发悬停才显示的按钮，如图片下载按钮）
+- 键盘输入：`axtool type "文本"`；特殊键 `axtool key return|tab|esc|delete|space|up|down|left|right [--cmd] [--shift]`
+- 拖拽：`axtool drag x1 y1 x2 y2`
+- Gemini 自己的 bundleId 是 com.google.GeminiMacOS；浏览器 Safari=com.apple.Safari，Chrome=com.google.Chrome
 
-## 结果格式 `outbox/<同名>.result.json`
+典型流程：scan 找元素坐标 → 需要时先 hover 再 click/clickxy。多步操作可以 && 串联写进一个 cmd，步间加 sleep。
 
-```json
-{
-  "exit_code": 0,
-  "stdout": "……",
-  "stderr": "……",
-  "duration_sec": 12.3,
-  "timed_out": false
-}
-```
+## 截屏（视觉读取）
 
-stdout/stderr 超长时各保留**末尾** 64KB 并标注截断。
-受理后请求文件移入 `~/gemini-bridge/done/` 归档（审计用）。
+授权屏幕录制后可用：`screencapture -x /tmp/shot.png`（全屏）或 `screencapture -x -l <windowid> /tmp/shot.png`。
+截屏后你可以读取图片文件做视觉确认。获取窗口 id：`axtool scan` 后按位置推断，或用 CGWindowList 工具。
 
-## 给 Gemini 会话的配置方式
+## 剪贴板
 
-把本文件内容（或 App 里「中继协议说明」一键复制的文本）粘贴到对话中，
-或写入项目的 HANDOFF/AGENTS 文档，Gemini 读到即会使用。
+`pbpaste` 读剪贴板，`echo xxx | pbcopy` 写剪贴板，直接可用。
