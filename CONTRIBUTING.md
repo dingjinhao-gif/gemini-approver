@@ -6,7 +6,7 @@
 
 ## 本地运行
 
-在Mac安装带Swift 6的Xcode或Command Line Tools和Python 3。打开终端，进入自己的fork目录。运行以下命令无需启动Gemini或接通真实中继。
+在Mac安装带Swift 6的Xcode或Command Line Tools和Python 3。打开终端，进入自己的fork目录。运行以下命令无需启动Gemini或接通真实中继。离线发布测试需要`jq`。
 
 ```bash
 bash tests/run.sh
@@ -36,7 +36,7 @@ bash tests/verify-package.sh "GeminiApprover-$(cat VERSION).dmg"
 
 ## English
 
-Contributions to translations, docs, tests and code are welcome. Use a Mac with Swift 6 and Python 3. Run the four commands above from the repository root or pick a targeted check from the table. The build does not install the app by default. **Do not use `./start.sh` as a test. It sends real clicks.**
+Contributions to translations, docs, tests and code are welcome. Use a Mac with Swift 6, Python 3 and, for the offline release rehearsal, `jq`. Run the four commands above from the repository root or pick a targeted check from the table. The build does not install the app by default. **Do not use `./start.sh` as a test. It sends real clicks.**
 
 Describe the behavior before and after your change, permission or upgrade impacts, what you ran and what remains untested. Include both apps’ versions and languages. Use fictional titles and temporary folders. Keep discussions respectful and remove private data, paths, credentials and command output.
 

@@ -14,6 +14,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: 检查UTF-8发布说明、版本和中英文资源
+        run: |
+          swiftc --version
+          xcodebuild -version
+          bash scripts/check-release.sh
       - name: 运行回归测试
         run: bash tests/run.sh
       - name: 编译命令行监视器
