@@ -422,6 +422,7 @@ struct DetailsSheet: View {
             .disabled(state.previewOnly)
         option(L("监视时保持屏幕唤醒"), L("暂停或退出后恢复系统休眠，手动锁屏仍然生效。"), $state.preventDisplaySleep)
         Divider()
+        Group {
         Text(L("应用与数据")).font(.headline)
         option(L("在Dock中显示图标"), L("隐藏后可从菜单栏重新打开主窗口。"), $state.showInDock)
         option(L("随App启动接收命令"), state.relayRequested ? L("如有积压，先等你确认。停止接收时会关闭此选项。") : L("需在开启中继时单独选择。"), Binding(
@@ -443,6 +444,7 @@ struct DetailsSheet: View {
                     Button(L("取消"), role: .cancel) {}
                     Button(L("清理"), role: .destructive, action: state.clearHistory)
                 } message: { Text(L("此操作无法撤销。保留去重记录、排队、运行中和待投递的任务。")) }
+        }
         }
         if let m = state.metrics {
             DisclosureGroup(L("本次运行的检查统计")) {
@@ -710,7 +712,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         button.setAccessibilityLabel(text)
         if !state.trusted && permissionTimer == nil {
             permissionTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-                DispatchQueue.main.async { self?.state.refreshPermission() }
+                guard let self else { return }
+                DispatchQueue.main.async { self.state.refreshPermission() }
             }
         } else if state.trusted {
             permissionTimer?.invalidate()

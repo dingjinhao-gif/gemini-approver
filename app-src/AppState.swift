@@ -176,7 +176,8 @@ final class AppState: ObservableObject {
         fileLog.setRetentionDays(days)
         bridge.setRetentionDays(days)
         bridge.setLogger { [weak self] kind, message in
-            DispatchQueue.main.async { self?.appendLog(kind == .warning ? .warning : .bridge, message) }
+            guard let self else { return }
+            DispatchQueue.main.async { self.appendLog(kind == .warning ? .warning : .bridge, message) }
         }
         bridge.setStateHandler { [weak self] state in self?.relay = state }
     }
@@ -295,7 +296,8 @@ final class AppState: ObservableObject {
                 worker.tick(owner: self)
             }
             timer.setCancelHandler { @Sendable [weak self] in
-                DispatchQueue.main.async { self?.approvalLease = nil }
+                guard let self else { return }
+                DispatchQueue.main.async { self.approvalLease = nil }
             }
             self.timer = timer
             timer.resume()
