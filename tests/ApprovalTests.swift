@@ -101,7 +101,7 @@ private func testMonitorAvailabilityFollowsGeminiAndWindow() {
 }
 
 private func testNewConversationPage() {
-    for name in ["新对话", "新聊天"] {
+    for name in ["新对话", "新聊天", "New Chat", "New chat", "New conversation", "New Conversation"] {
         for preview in [false, true] {
             let ax = FakeAX()
             let control = ApprovalRunControl(running: true, previewOnly: preview)
@@ -117,11 +117,17 @@ private func testNewConversationPage() {
             ax.activate(name + "项目", approval: button)
             precondition(core.cycle(session).phase == .limited && ax.presses.isEmpty)
             ax.activate(name, approval: button)
-            _ = ax.conversation("first", name: name)
-            _ = ax.conversation("second", name: name)
+            let sameName = ax.conversation("first", name: name)
+            precondition(core.cycle(session).phase == .limited && ax.presses.isEmpty)
+            _ = ax.conversation("second", name: name, ready: false)
             precondition(core.cycle(session).phase == .limited && ax.presses.isEmpty)
             ax.window.children = [button]
             precondition(core.cycle(session).phase == .waitingForWindow && ax.presses.isEmpty)
+            history.values[kAXDescriptionAttribute] = "“历史会话”"
+            ax.activate(name, approval: ax.approval("genuine"), selected: sameName)
+            let selected = core.cycle(session)
+            precondition(selected.phase == (preview ? .preview : .monitoring))
+            precondition(ax.presses == (preview ? [] : ["genuine"]))
         }
     }
 }
@@ -600,6 +606,106 @@ private func testUnquotedControlsInSelectedRow() {
     precondition(core.cycle(session).phase == .limited && ax.presses.isEmpty)
 }
 
+private func testMixedLanguageApproval() {
+    for (description, label) in [
+        ("允许，键盘快捷键为 Command Return", "允许"),
+        ("Allow, Keyboard shortcut Command Return", "Allow"),
+        ("ALLOW，键盘快捷键为 Command Return", "ALLOW"),
+        ("允许 (Keyboard shortcut ⌘↩)", "允许")
+    ] {
+        let ax = FakeAX()
+        let control = ApprovalRunControl(running: true, autoSwitchBackground: false, previewOnly: true)
+        let (core, preview) = watcher(ax, control: control)
+        let button = ax.approval("ok")
+        button.values[kAXDescriptionAttribute] = description
+        let title = "Review “API” · 文档100% %@"
+        ax.activate(title, approval: button)
+        var previews = [String]()
+        var clicks = [String]()
+        core.onLog = { kind, text, file in
+            if kind == .preview {
+                precondition(file == "")
+                previews.append(text)
+            }
+            if kind == .foreground { clicks.append(text) }
+        }
+        let read = core.cycle(preview)
+        precondition(read.phase == .preview && read.status.contains(label) && ax.presses.isEmpty)
+        precondition(previews.count == 1 && previews[0].contains(title) && previews[0].contains(label))
+        control.setPreviewOnly(false)
+        let result = core.cycle(control.snapshot()!)
+        precondition(result.phase == .monitoring && result.status.contains(label))
+        precondition(clicks.count == 1 && clicks[0].contains(label) && ax.presses == ["ok"])
+    }
+}
+
+private func testNegativeApprovalLabels() {
+    for description in ["不允许，键盘快捷键为 Command Return", "Don't allow", "Don’t Allow", "Disallow",
+                        "Do not allow, Keyboard shortcut Command Return", "Allow once", "Always allow",
+                        "Allow notification access", "不再允许", "允许全部", "Allow (not a shortcut)"] {
+        let ax = FakeAX()
+        let button = ax.approval("bad")
+        button.values[kAXDescriptionAttribute] = description
+        ax.activate("Project", approval: button)
+        ax.window.children.append(FakeAX.Element("negative", role: kAXButtonRole, description: "Deny"))
+        let (core, session) = watcher(ax, control: ApprovalRunControl(running: true, autoSwitchBackground: false))
+        precondition(core.cycle(session).phase == .monitoring && ax.presses.isEmpty, description)
+    }
+}
+
+private func testQuotedConversationNames() {
+    for (name, description) in [
+        (#"Review "API" docs"#, #"Review "API" docs, Needs attention"#),
+        (#"Review “API” docs"#, #""Review “API” docs", Waiting for approval"#),
+        (#"评审"API"文档"#, #"“评审"API"文档”，等待审批"#),
+        (#"Review "API" docs"#, #""Review "API" docs", Requires input"#),
+        ("审阅“接口”，第二版", "“审阅“接口”，第二版”，等待输入")
+    ] {
+        let ax = FakeAX()
+        let originalName = #"Home "100%" 页面"#
+        let origin = ax.conversation("origin", name: originalName, ready: false)
+        origin.values[kAXDescriptionAttribute] = originalName
+        let target = ax.conversation("target", name: name)
+        target.values[kAXDescriptionAttribute] = description
+        let button = ax.approval("ok")
+        button.values[kAXDescriptionAttribute] = "Allow, Keyboard shortcut Command Return"
+        ax.activate(originalName, selected: origin)
+        target.press = { ax.activate(name, approval: button, selected: target); return .success }
+        origin.press = { ax.activate(originalName, selected: origin); return .success }
+        let (core, session) = watcher(ax)
+        var logs = [String]()
+        core.onLog = { kind, text, _ in if kind == .background { logs.append(text) } }
+        let result = core.cycle(session)
+        precondition(result.phase == .monitoring && ax.presses == ["target", "ok", "origin"], description)
+        precondition(logs.count == 1 && logs[0].contains("Allow") && result.status.contains("Allow"))
+    }
+    let ax = FakeAX()
+    let wrong = ax.conversation("wrong", name: "API")
+    wrong.values[kAXDescriptionAttribute] = #"Review "API" docs, Needs attention"#
+    ax.activate("API", approval: ax.approval("unexpected"), selected: wrong)
+    let (core, session) = watcher(ax)
+    precondition(core.cycle(session).phase == .limited && ax.presses.isEmpty)
+}
+
+private func testEnglishSidebarStatus() {
+    let active = ["NEEDS ATTENTION", "Requires attention", "Needs input", "Waiting for input",
+                  "Waiting for approval", "Awaiting approval", "Requires approval"]
+    let inactive = ["No input needed", "Not waiting for approval", "Needs attention resolved",
+                    "Waiting for input cancelled", "Does not require attention", "Input received"]
+    for status in active + inactive {
+        let ax = FakeAX()
+        let origin = ax.conversation("origin", name: "Home", ready: false)
+        let target = ax.conversation("target", name: "Task")
+        target.values[kAXDescriptionAttribute] = "\"Task\", \(status)"
+        target.press = { ax.activate("Task", approval: ax.approval("approve")); return .success }
+        origin.press = { ax.activate("Home"); return .success }
+        ax.activate("Home")
+        let (core, session) = watcher(ax)
+        _ = core.cycle(session)
+        precondition(ax.presses == (active.contains(status) ? ["target", "approve", "origin"] : []), status)
+    }
+}
+
 private func testBoundedBackgroundScan() {
     let ax = FakeAX()
     let origin = ax.conversation("origin", name: "首页", ready: false)
@@ -646,7 +752,11 @@ struct ApprovalTests {
         testSidebarVariantsAndInterruption()
         testLegacyAttentionStatus()
         testUnquotedControlsInSelectedRow()
+        testMixedLanguageApproval()
+        testNegativeApprovalLabels()
+        testQuotedConversationNames()
+        testEnglishSidebarStatus()
         testBoundedBackgroundScan()
-        print(L("%lld组自动审批回归测试通过", Int64(25)))
+        print(L("%lld组自动审批回归测试通过", Int64(29)))
     }
 }

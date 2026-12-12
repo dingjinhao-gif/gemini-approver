@@ -211,6 +211,17 @@ final class ApproverCore<AX: ApprovalAccessibility> {
             return title.hasPrefix(prefix) ? String(title.dropFirst(prefix.count)) : title
         }
 
+        // 目标应用的语言可能和本应用不同。只核对Gemini暴露的完整标题。
+        private var hasNewChatTitle: Bool {
+            let titles = ["gemini - 新对话", "gemini - 新聊天", "gemini - new chat", "gemini - new conversation"]
+            return titles.contains(title.lowercased())
+        }
+
+        var isNewChatPage: Bool {
+            !unresolvedSelection && hasNewChatTitle &&
+                !conversations.contains(where: { $0.selected || $0.name == conversationName })
+        }
+
         var selection: Conversation? {
             guard !unresolvedSelection else { return nil }
             let selected = conversations.filter(\.selected)
@@ -219,6 +230,8 @@ final class ApproverCore<AX: ApprovalAccessibility> {
                 guard selected.count == 1, selected[0].name == conversationName else { return nil }
                 return selected[0]
             }
+            // “新对话”也可以是历史会话的标题。仅凭同名行不能确认它已打开。
+            guard !hasNewChatTitle else { return nil }
             let matching = conversations.filter { $0.name == conversationName }
             return matching.count == 1 ? matching.first : nil
         }
@@ -316,24 +329,28 @@ final class ApproverCore<AX: ApprovalAccessibility> {
         let text = status.lowercased()
         // 兼容上游记录的短状态，避免把“无需注意”“输入已完成”识别成待处理。
         if ["注意", "等待", "输入"].contains(text) { return true }
-        return ["需要注意", "需要输入", "等待输入", "等待确认", "等待批准", "等待审批", "等待你", "等待您",
-                "needs attention", "requires attention", "needs input", "waiting for input",
-                "waiting for approval", "awaiting approval", "requires approval"].contains { text.hasPrefix($0) }
+        let english = ["needs attention", "requires attention", "needs input", "requires input", "waiting for input",
+                       "waiting for approval", "awaiting approval", "requires approval"]
+        if english.contains(text) { return true }
+        return ["需要注意", "需要输入", "等待输入", "等待确认", "等待批准", "等待审批", "等待你", "等待您"]
+            .contains { text.hasPrefix($0) }
     }
 
     private func parseConversation(_ description: String, title: String, restoringName: String?) -> (String, String)? {
         let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "，,"))
         let text = description.trimmingCharacters(in: .whitespacesAndNewlines)
-        for (open, close): (Character, Character) in [("“", "”"), ("\"", "\"")] {
-            if let start = text.firstIndex(of: open), let end = text.lastIndex(of: close), start < end {
-                let name = String(text[text.index(after: start)..<end])
-                guard !name.isEmpty else { return nil }
-                return (name, text[text.index(after: end)...].trimmingCharacters(in: separators))
-            }
-        }
-        // 同一行里还可能有“更多”等按钮。无引号、无状态时只有当前标题或原会话名才是有效线索。
         guard !text.isEmpty else { return nil }
+        // 标题本身可能含引号和逗号。先比完整名称，再处理格式化的“会话名”，状态。
         if title == text || title == "Gemini - " + text || restoringName == text { return (text, "") }
+        for (open, close): (Character, Character) in [("“", "”"), ("\"", "\"")] {
+            guard text.first == open, let end = text.lastIndex(of: close), end > text.startIndex else { continue }
+            let suffix = text[text.index(after: end)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard suffix.isEmpty || suffix.first == "," || suffix.first == "，" else { continue }
+            let name = String(text[text.index(after: text.startIndex)..<end])
+            guard !name.isEmpty else { return nil }
+            return (name, suffix.trimmingCharacters(in: separators))
+        }
+        // 其余无引号按钮必须有可识别的状态，避免把“更多”等操作当成会话。
         guard let split = text.lastIndex(where: { $0 == "，" || $0 == "," }) else { return nil }
         let name = text[..<split].trimmingCharacters(in: .whitespaces)
         let status = text[text.index(after: split)...].trimmingCharacters(in: separators)
@@ -666,8 +683,7 @@ final class ApproverCore<AX: ApprovalAccessibility> {
         }
         let origin = start.selection
         // 新建页可能仍显示历史会话。只识别已知的完整标题，且不能有选中行或同名会话。
-        if !start.unresolvedSelection, ["Gemini - 新对话", "Gemini - 新聊天"].contains(start.title),
-           !start.conversations.contains(where: { $0.selected || $0.name == start.conversationName }) {
+        if start.isNewChatPage {
             return (L("请在Gemini打开对话"), true, .waitingForWindow)
         }
         guard !start.unresolvedSelection, origin != nil || start.conversations.isEmpty else {
