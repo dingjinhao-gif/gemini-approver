@@ -7,7 +7,8 @@ if [[ $# != 1 ]]; then
 fi
 
 check_dir=$(mktemp -d "${TMPDIR:-/tmp}/gemini-package-test.XXXXXX")
-layout_dir=$(cd -P "$(dirname "$0")/../packaging/dmg" && pwd)
+repo=$(cd -P "$(dirname "$0")/.." && pwd)
+layout_dir="$repo/packaging/dmg"
 mount_dir="$check_dir/mount"
 mounted=false
 cleanup() {
@@ -31,6 +32,8 @@ test "$(diskutil info -plist "$mount_dir" | plutil -extract VolumeName raw -)" =
 test -L "$mount_dir/Applications"
 test "$(readlink "$mount_dir/Applications")" = /Applications
 test -s "$mount_dir/使用说明.txt"
+cmp "$mount_dir/使用说明.txt" "$repo/使用说明.txt"
+cmp "$app/Contents/Resources/BRIDGE.md" "$repo/BRIDGE.md"
 test "$(GetFileInfo -aC "$mount_dir/使用说明.txt")" = 1
 xattr -p com.apple.ResourceFork "$mount_dir/使用说明.txt" >/dev/null
 cmp "$layout_dir/finder-layout.DS_Store" "$mount_dir/.DS_Store"
@@ -39,6 +42,10 @@ test "$(plutil -extract CFBundleName raw "$plist")" = "$expected_name"
 test "$(plutil -extract CFBundleDisplayName raw "$plist")" = "$expected_name"
 test "$(plutil -extract CFBundleExecutable raw "$plist")" = GeminiApprover
 test "$(plutil -extract CFBundleIdentifier raw "$plist")" = com.dingjinhao.gemini-approver
+version=$(plutil -extract CFBundleShortVersionString raw "$plist")
+test "$version" = "$(plutil -extract CFBundleVersion raw "$plist")"
+test "$version" = "$(sed -n 's/^version=//p' "$repo/build-dmg.sh")"
+test "$image_name" = "$expected_name-$version"
 test "$(plutil -extract LSMinimumSystemVersion raw "$plist")" = 12.0
 
 for name in GeminiApprover axtool; do
@@ -53,4 +60,5 @@ for name in GeminiApprover axtool; do
 done
 
 codesign --verify --deep --strict "$app"
-echo "DMG包结构、Finder界面资源、签名和macOS部署目标检查通过"
+echo "DMG包结构、Finder界面资源、内置协议、版本、签名和macOS部署目标检查通过"
+bash "$repo/tests/install-tests.sh" "$app"

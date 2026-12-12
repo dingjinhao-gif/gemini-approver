@@ -7,7 +7,9 @@ private final class FakeAX: ApprovalAccessibility {
         let role: String
         var values: [String: Any] = [:]
         var children: [Element] = []
+        var invalidated = false
         var press: () -> AXError = { .success }
+        var frame = CGRect(x: 0, y: 0, width: 100, height: 100)
 
         init(_ id: String, role: String, description: String? = nil) {
             self.id = id
@@ -18,26 +20,27 @@ private final class FakeAX: ApprovalAccessibility {
 
     let window = Element("window", role: kAXWindowRole)
     let outline = Element("sidebar", role: kAXOutlineRole)
-    var geminiIsRunning = true
-    var windowIsAvailable = true
     var presses: [String] = []
+    var running = true
+    var hasWindow = true
+    var userIsInteracting = false
+    var reads = 0
     var beforeRead: (Element, String) -> Void = { _, _ in }
     var beforeWindow: () -> Void = {}
 
     init() { window.children = [outline] }
 
-    func connect() -> Bool { geminiIsRunning }
-    func mainWindow() -> Element? {
-        beforeWindow()
-        return windowIsAvailable ? window : nil
-    }
+    func connect() -> Bool { running }
+    func mainWindow() -> Element? { beforeWindow(); return hasWindow ? window : nil }
     func attribute<T>(_ element: Element, _ name: String) -> T? {
+        reads += 1
         beforeRead(element, name)
+        if element.invalidated { return nil }
         if name == kAXRoleAttribute { return element.role as? T }
         if name == kAXChildrenAttribute { return element.children as? T }
         return element.values[name] as? T
     }
-    func frame(of element: Element) -> CGRect? { CGRect(x: 0, y: 0, width: 100, height: 100) }
+    func frame(of element: Element) -> CGRect? { element.frame }
     func sameElement(_ lhs: Element, _ rhs: Element) -> Bool { lhs === rhs }
     func press(_ element: Element) -> AXError { presses.append(element.id); return element.press() }
 
@@ -69,33 +72,58 @@ private final class FakeAX: ApprovalAccessibility {
 
 private func watcher(
     _ ax: FakeAX, control: ApprovalRunControl = ApprovalRunControl(running: true),
-    isTrusted: @escaping () -> Bool = { true }
+    isTrusted: @escaping () -> Bool = { true }, uptime: @escaping () -> TimeInterval = { 0 }
 ) -> (ApproverCore<FakeAX>, ApprovalRunControl.Snapshot) {
     let core = ApproverCore(accessibility: ax, control: control, isTrusted: isTrusted,
-                            switchInterval: 0, retryInterval: 0)
+                            switchInterval: 0, retryInterval: 0, uptime: uptime)
     return (core, control.snapshot()!)
 }
 
 private func testMonitorAvailabilityFollowsGeminiAndWindow() {
     let ax = FakeAX()
-    let (core, snapshot) = watcher(ax)
+    let (core, snapshot) = watcher(ax, control: ApprovalRunControl(running: true, autoSwitchBackground: false))
+    ax.running = false
+    ax.hasWindow = false
+    precondition(core.cycle(snapshot).phase == .waitingForApp)
+    ax.running = true
+    precondition(core.cycle(snapshot).phase == .waitingForWindow)
+    ax.hasWindow = true
+    // 窗口出现但标题还未就绪时，不能提前显示正在监视。
+    precondition(core.cycle(snapshot).phase == .waitingForWindow)
+    ax.activate("首页")
+    let ready = core.cycle(snapshot)
+    precondition(ready.connected && ready.phase == .monitoring)
+    ax.hasWindow = false
+    precondition(core.cycle(snapshot).phase == .waitingForWindow)
+    ax.running = false
+    let stopped = core.cycle(snapshot)
+    precondition(!stopped.connected && stopped.phase == .waitingForApp && ax.presses.isEmpty)
+}
 
-    ax.geminiIsRunning = false
-    ax.windowIsAvailable = false
-    precondition(core.cycle(snapshot).availability == .geminiNotRunning)
-
-    ax.geminiIsRunning = true
-    precondition(core.cycle(snapshot).availability == .waitingForWindow)
-
-    ax.windowIsAvailable = true
-    precondition(core.cycle(snapshot).availability == .windowAvailable)
-
-    ax.windowIsAvailable = false
-    precondition(core.cycle(snapshot).availability == .waitingForWindow)
-
-    ax.geminiIsRunning = false
-    precondition(core.cycle(snapshot).availability == .geminiNotRunning)
-    precondition(ax.presses.isEmpty)
+private func testNewConversationPage() {
+    for name in ["新对话", "新聊天"] {
+        for preview in [false, true] {
+            let ax = FakeAX()
+            let control = ApprovalRunControl(running: true, previewOnly: preview)
+            let (core, session) = watcher(ax, control: control)
+            let history = ax.conversation("history", name: "历史会话")
+            ax.outline.children.append(FakeAX.Element("more", role: kAXButtonRole, description: "更多"))
+            let button = ax.approval("unexpected")
+            ax.activate(name, approval: button)
+            let waiting = core.cycle(session)
+            precondition(waiting.phase == .waitingForWindow && waiting.connected && ax.presses.isEmpty)
+            ax.activate(name, approval: button, selected: history)
+            precondition(core.cycle(session).phase == .limited && ax.presses.isEmpty)
+            ax.activate(name + "项目", approval: button)
+            precondition(core.cycle(session).phase == .limited && ax.presses.isEmpty)
+            ax.activate(name, approval: button)
+            _ = ax.conversation("first", name: name)
+            _ = ax.conversation("second", name: name)
+            precondition(core.cycle(session).phase == .limited && ax.presses.isEmpty)
+            ax.window.children = [button]
+            precondition(core.cycle(session).phase == .waitingForWindow && ax.presses.isEmpty)
+        }
+    }
 }
 
 private func testLabels() {
@@ -300,10 +328,301 @@ private func testCountsAndPermission() {
     precondition(ax.presses == ["approve"] && count == 0)
 }
 
+private func testPhasesAndPreview() {
+    let ax = FakeAX()
+    let control = ApprovalRunControl(running: true, previewOnly: true)
+    var trusted = false
+    let (core, session) = watcher(ax, control: control, isTrusted: { trusted })
+    precondition(core.cycle(session).phase == .permissionRequired)
+    trusted = true
+    ax.running = false
+    precondition(core.cycle(session).phase == .waitingForApp)
+    ax.running = true
+    ax.hasWindow = false
+    let waiting = core.cycle(session)
+    precondition(waiting.connected && waiting.phase == .waitingForWindow)
+    ax.hasWindow = true
+    _ = ax.conversation("origin", name: "当前任务", ready: false)
+    _ = ax.conversation("target", name: "后台任务")
+    ax.activate("当前任务", approval: ax.approval("allow"))
+    var messages = [String]()
+    core.onLog = { _, text, detail in
+        messages.append(text)
+        precondition(detail == "")
+    }
+    core.onApprove = { _ in preconditionFailure("预览不应该计数") }
+    let preview = core.cycle(session)
+    precondition(preview.phase == .preview && preview.status.contains("允许") && preview.status.contains("后台1"))
+    _ = core.cycle(session)
+    precondition(messages.count == 1 && messages[0].contains("当前任务") && ax.presses.isEmpty)
+    control.setPreviewOnly(false)
+    precondition(core.cycle(session).phase == .paused)
+    let live = control.snapshot()!
+    ax.beforeRead = { element, key in
+        if element.id == "allow" && key == kAXDescriptionAttribute { control.setPreviewOnly(true) }
+    }
+    _ = core.cycle(live)
+    precondition(ax.presses.isEmpty)
+}
+
+private func testValidateBeforePress() {
+    for mutation in ["label", "enabled", "request", "detached", "owner"] {
+        let ax = FakeAX()
+        let button = ax.approval("button")
+        let card = FakeAX.Element("card", role: kAXGroupRole)
+        card.values[kAXIdentifierAttribute] = "request-1"
+        card.children = [button]
+        ax.activate("当前", approval: card)
+        let (core, session) = watcher(ax)
+        ax.beforeRead = { element, key in
+            if element === button && key == kAXDescriptionAttribute {
+                ax.beforeWindow = {
+                    switch mutation {
+                    case "label": button.values[kAXDescriptionAttribute] = "不允许"
+                    case "enabled": button.values[kAXEnabledAttribute] = false
+                    case "request": card.values[kAXIdentifierAttribute] = "request-2"
+                    case "detached": card.children = []
+                    default: button.values[kAXWindowAttribute] = FakeAX.Element("other", role: kAXWindowRole)
+                    }
+                }
+            }
+        }
+        let result = core.cycle(session)
+        precondition(ax.presses.isEmpty && result.phase == .limited, mutation)
+    }
+}
+
+private func testRequestScopeAndGeometry() {
+    let ax = FakeAX()
+    let button = ax.approval("button")
+    ax.window.children = [button]
+    let (core, session) = watcher(ax)
+    precondition(core.cycle(session).phase == .waitingForWindow)
+    ax.window.values[kAXTitleAttribute] = "Gemini - 当前"
+    button.frame.origin.x = 500
+    precondition(core.cycle(session).phase == .limited)
+    button.frame = .zero
+    button.values[kAXDescriptionAttribute] = "允许"
+    _ = core.cycle(session)
+    precondition(ax.presses.isEmpty)
+    // Gemini上实测的带快捷键的零尺寸按钮仍可用，即使侧栏隐藏。
+    button.values[kAXDescriptionAttribute] = "允许，键盘快捷键为 Command Return"
+    _ = core.cycle(session)
+    precondition(ax.presses == ["button"])
+    let deny = FakeAX.Element("deny", role: kAXButtonRole, description: "Deny")
+    let allow = ax.approval("allow")
+    allow.values[kAXDescriptionAttribute] = "Allow"
+    ax.window.children = [deny, allow]
+    _ = core.cycle(session)
+    precondition(ax.presses == ["button", "allow"])
+}
+
+private func testNoRepeatUntilPromptChanges() {
+    for result: AXError in [.success, .cannotComplete] {
+        let ax = FakeAX()
+        let button = ax.approval("button")
+        button.press = { result }
+        button.values[kAXIdentifierAttribute] = "request-1"
+        ax.activate("当前", approval: button)
+        let (core, session) = watcher(ax)
+        var count = 0
+        core.onApprove = { count += $0 }
+        precondition(core.cycle(session).phase == .unconfirmed)
+        let rerendered = ax.approval("rerendered")
+        rerendered.values[kAXIdentifierAttribute] = "request-1"
+        ax.activate("当前", approval: rerendered)
+        precondition(core.cycle(session).phase == .unconfirmed)
+        precondition(ax.presses == ["button"] && count == (result == .success ? 1 : 0))
+        rerendered.values[kAXIdentifierAttribute] = "request-2"
+        _ = core.cycle(session)
+        precondition(ax.presses == ["button", "rerendered"])
+    }
+}
+
+private func testReusedContainerAfterEmptyScans() {
+    for invalidated in [true, false] {
+        let ax = FakeAX()
+        let (core, session) = watcher(ax, control: ApprovalRunControl(running: true, autoSwitchBackground: false))
+        func card(_ button: FakeAX.Element) -> FakeAX.Element {
+            let container = FakeAX.Element("card", role: kAXGroupRole)
+            container.values[kAXIdentifierAttribute] = "reusable-card"
+            container.children = [button]
+            return container
+        }
+        let old = ax.approval("old")
+        let original = card(old)
+        old.press = {
+            ax.activate("首页")
+            if invalidated { original.invalidated = true }
+            else { original.children = [] }
+            return .success
+        }
+        ax.activate("首页", approval: original)
+        precondition(core.cycle(session).phase == (invalidated ? .unconfirmed : .monitoring))
+        _ = core.cycle(session)
+        // 一轮空扫描后卡片重绘，仍然无法区分新旧请求。
+        let fresh = ax.approval("fresh")
+        ax.activate("首页", approval: card(fresh))
+        precondition(core.cycle(session).phase == .unconfirmed && ax.presses == ["old"])
+        ax.activate("首页")
+        _ = core.cycle(session)
+        precondition(core.cycle(session).phase == .monitoring)
+        // 同一旧元素不再按。另一个按钮即使用了相同的容器标识也能继续处理。
+        ax.activate("首页", approval: card(old))
+        precondition(core.cycle(session).phase == .unconfirmed && ax.presses == ["old"])
+        ax.activate("首页", approval: card(fresh))
+        _ = core.cycle(session)
+        precondition(ax.presses == ["old", "fresh"])
+    }
+}
+
+private func testBackgroundPersistenceAndBackoff() {
+    let ax = FakeAX()
+    let origin = ax.conversation("origin", name: "首页", ready: false)
+    let target = ax.conversation("target", name: "后台")
+    let button = ax.approval("persistent")
+    button.press = { .success }
+    ax.activate("首页")
+    target.press = { ax.activate("后台", approval: button); return .success }
+    origin.press = { ax.activate("首页"); return .success }
+    var now = 0.0
+    let (core, session) = watcher(ax, uptime: { now })
+    var count = 0
+    core.onApprove = { count += $0 }
+    precondition(core.cycle(session).phase == .unconfirmed)
+    precondition(core.cycle(session).phase == .unconfirmed)
+    precondition(ax.presses == ["target", "persistent", "origin"])
+    now += 11
+    precondition(core.cycle(session).phase == .unconfirmed)
+    precondition(ax.presses == ["target", "persistent", "origin", "target", "origin"] && count == 1)
+}
+
+private func testStaleAndDelayedBody() {
+    for delay in [false, true] {
+        let ax = FakeAX()
+        let origin = ax.conversation("origin", name: "首页", ready: false)
+        let target = ax.conversation("target", name: "后台")
+        let old = ax.approval("old")
+        let fresh = ax.approval("fresh")
+        ax.activate("首页", approval: old, selected: origin)
+        target.press = {
+            ax.activate("后台", approval: delay ? nil : old, selected: target)
+            var reads = 0
+            ax.beforeRead = { element, key in
+                if element === ax.window && key == kAXChildrenAttribute {
+                    reads += 1
+                    if delay && reads == 3 {
+                        ax.activate("后台", approval: fresh, selected: target)
+                    }
+                }
+            }
+            return .success
+        }
+        origin.press = { ax.activate("首页", selected: origin); return .success }
+        let (core, session) = watcher(ax)
+        _ = core.cycle(session)
+        precondition(ax.presses == (delay ? ["old", "target", "fresh", "origin"] : ["old", "target", "origin"]))
+    }
+}
+
+private func testSidebarVariantsAndInterruption() {
+    for label in ["“Project”, Needs attention", "\"Project\", Waiting for input", "Project，等待确认"] {
+        let ax = FakeAX()
+        let origin = ax.conversation("origin", name: "Home", ready: false)
+        origin.values[kAXDescriptionAttribute] = "Home"
+        let target = ax.conversation("target", name: "Project")
+        target.values[kAXDescriptionAttribute] = label
+        let scroll = FakeAX.Element("scroll", role: kAXScrollAreaRole)
+        scroll.frame.size.width = 480
+        scroll.children = [ax.outline]
+        ax.activate("Home")
+        ax.window.children = [scroll]
+        target.press = { ax.activate("Project", approval: ax.approval("allow")); return .success }
+        origin.press = { ax.activate("Home"); return .success }
+        let (core, session) = watcher(ax)
+        ax.userIsInteracting = true
+        precondition(core.cycle(session).phase == .limited && ax.presses.isEmpty)
+        precondition(core.metrics.inputDeferrals == 1 && core.metrics.backgroundVisits == 0)
+        ax.userIsInteracting = false
+        _ = core.cycle(session)
+        precondition(ax.presses == ["target", "allow", "origin"])
+        target.press = {
+            ax.activate("Project", approval: ax.approval("interrupted"))
+            ax.userIsInteracting = true
+            return .success
+        }
+        _ = core.cycle(session)
+        precondition(ax.presses == ["target", "allow", "origin", "target"])
+    }
+}
+
+private func testLegacyAttentionStatus() {
+    for label in ["注意", "等待", "输入", "无需注意", "结束等待", "输入已完成"] {
+        let ax = FakeAX()
+        let origin = ax.conversation("origin", name: "首页", ready: false)
+        let target = ax.conversation("target", name: "项目")
+        target.values[kAXDescriptionAttribute] = "“项目”，\(label)"
+        target.press = { ax.activate("项目", approval: ax.approval("approve")); return .success }
+        origin.press = { ax.activate("首页"); return .success }
+        ax.activate("首页")
+        let (core, session) = watcher(ax)
+        _ = core.cycle(session)
+        let positive = ["注意", "等待", "输入"].contains(label)
+        precondition(ax.presses == (positive ? ["target", "approve", "origin"] : []), label)
+    }
+}
+
+private func testUnquotedControlsInSelectedRow() {
+    for label in ["“当前”", "当前"] {
+        let ax = FakeAX()
+        let row = FakeAX.Element("row", role: kAXRowRole)
+        let origin = FakeAX.Element("origin", role: kAXButtonRole, description: label)
+        let more = FakeAX.Element("more", role: kAXButtonRole, description: "更多")
+        row.children = [more, origin]
+        ax.outline.children = [row]
+        let target = ax.conversation("target", name: "后台")
+        ax.activate("当前", approval: ax.approval("approve"), selected: row)
+        target.press = { ax.activate("后台", approval: ax.approval("other"), selected: target); return .success }
+        origin.press = { ax.activate("当前", selected: row); return .success }
+        let (core, session) = watcher(ax)
+        _ = core.cycle(session)
+        precondition(ax.presses == ["approve", "target", "other", "origin"], label)
+    }
+
+    // 选中另一条无引号会话、但正文和标题尚未更新时，不能回退到旧标题。
+    let ax = FakeAX()
+    _ = ax.conversation("previous", name: "旧标题", ready: false)
+    let next = FakeAX.Element("next", role: kAXButtonRole, description: "新标题")
+    ax.outline.children.append(next)
+    ax.activate("旧标题", approval: ax.approval("stale"), selected: next)
+    let (core, session) = watcher(ax)
+    precondition(core.cycle(session).phase == .limited && ax.presses.isEmpty)
+}
+
+private func testBoundedBackgroundScan() {
+    let ax = FakeAX()
+    let origin = ax.conversation("origin", name: "首页", ready: false)
+    origin.press = { ax.activate("首页"); return .success }
+    for index in 0..<100 {
+        let name = "row\(index)"
+        let target = ax.conversation(name, name: name)
+        target.press = { ax.activate(name); return .success }
+    }
+    ax.activate("首页")
+    let (core, session) = watcher(ax)
+    _ = core.cycle(session)
+    print("101个模拟会话，首轮读取\(ax.reads)次，含切回共切换\(ax.presses.count)次")
+    precondition(ax.presses == ["row0", "row1", "origin"] && ax.reads < 5000)
+    precondition(core.metrics.backgroundVisits == 2 && core.metrics.noMatchVisits == 2)
+    _ = core.cycle(session)
+    precondition(ax.presses.suffix(3) == ["row2", "row3", "origin"])
+}
+
 @main
 struct ApprovalTests {
     static func main() {
         testMonitorAvailabilityFollowsGeminiAndWindow()
+        testNewConversationPage()
         testLabels()
         testPauseAndRestartWhileReadingButton()
         testBackgroundToggleWhileSwitching()
@@ -316,6 +635,17 @@ struct ApprovalTests {
         testUserChangesSelection()
         testDelayedActivation()
         testCountsAndPermission()
-        print("13 组自动审批回归测试通过")
+        testPhasesAndPreview()
+        testValidateBeforePress()
+        testRequestScopeAndGeometry()
+        testNoRepeatUntilPromptChanges()
+        testReusedContainerAfterEmptyScans()
+        testBackgroundPersistenceAndBackoff()
+        testStaleAndDelayedBody()
+        testSidebarVariantsAndInterruption()
+        testLegacyAttentionStatus()
+        testUnquotedControlsInSelectedRow()
+        testBoundedBackgroundScan()
+        print("25 组自动审批回归测试通过")
     }
 }

@@ -4,6 +4,23 @@ import Foundation
 @main
 struct GeminiApproverCLI {
     static func main() {
+        do {
+            let session = try WatcherSession()
+            guard AXIsProcessTrusted() else {
+                fputs("未授权辅助功能，请先为启动命令的终端授权，再重新启动。\n", stderr)
+                exit(EX_NOPERM)
+            }
+            try ProcessLease.withLease(.approval) {
+                try run(session)
+            }
+        } catch {
+            fputs("无法启动监视器：\(error.localizedDescription)\n", stderr)
+            exit(EX_TEMPFAIL)
+        }
+    }
+
+    private static func run(_ watcher: WatcherSession) throws {
+        defer { withExtendedLifetime(watcher) {} }
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss.SSS"
         func log(_ message: String) {
@@ -11,7 +28,7 @@ struct GeminiApproverCLI {
             fflush(stdout)
         }
 
-        let control = ApprovalRunControl(running: true)
+        let control = ApprovalRunControl(running: true, autoSwitchBackground: watcher.background)
         let core = ApproverCore(
             accessibility: GeminiAccessibility(), control: control, isTrusted: AXIsProcessTrusted
         )
@@ -23,23 +40,30 @@ struct GeminiApproverCLI {
             }
         }
 
-        log("watcher v3 started")
+        try watcher.reportReady()
+        log(watcher.background ? "开始监视前后台对话" : "开始监视当前对话")
         var previousStatus = ""
         while let session = control.snapshot() {
             guard AXIsProcessTrusted() else {
-                if previousStatus != "未授权辅助功能" {
-                    previousStatus = "未授权辅助功能"
-                    log(previousStatus)
+                log("辅助功能授权已撤销，已停止审批。恢复授权后请手动启动。")
+                exit(EX_NOPERM)
+            }
+            var delay: TimeInterval = 1.5
+            let status: String
+            do {
+                let result = try ProcessLease.withLease(.desktop) {
+                    autoreleasepool { core.cycle(session) }
                 }
-                Thread.sleep(forTimeInterval: 5)
-                continue
+                status = result.status
+                if !result.connected { delay = 5 }
+            } catch {
+                status = error.localizedDescription
             }
-            let result = autoreleasepool { core.cycle(session) }
-            if result.status != previousStatus {
-                previousStatus = result.status
-                log(result.status)
+            if status != previousStatus {
+                previousStatus = status
+                log(status)
             }
-            Thread.sleep(forTimeInterval: result.availability == .geminiNotRunning ? 5 : 1.5)
+            Thread.sleep(forTimeInterval: delay)
         }
     }
 }

@@ -2,18 +2,25 @@ import ApplicationServices
 import Cocoa
 
 enum LogKind {
-    case foreground, background, warning, system, bridge
+    case foreground, background, warning, system, bridge, preview
+}
+
+enum ApprovalPhase: Equatable, Sendable {
+    case paused, permissionRequired, waitingForApp, waitingForWindow
+    case monitoring, preview, limited, unconfirmed
+}
+
+// 仅在内存中累计本次运行的指标，不记录用户输入、会话名或命令。
+struct ApprovalMetrics: Equatable, Sendable {
+    var lastCycleMilliseconds = 0
+    var backgroundVisits = 0
+    var noMatchVisits = 0
+    var inputDeferrals = 0
 }
 
 func findGemini() -> pid_t? {
     NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS")
         .first?.processIdentifier
-}
-
-enum ApprovalAvailability: Equatable {
-    case geminiNotRunning
-    case waitingForWindow
-    case windowAvailable
 }
 
 protocol ApprovalAccessibility {
@@ -25,18 +32,26 @@ protocol ApprovalAccessibility {
     func frame(of element: Element) -> CGRect?
     func sameElement(_ lhs: Element, _ rhs: Element) -> Bool
     func press(_ element: Element) -> AXError
+    var userIsInteracting: Bool { get }
+}
+
+extension ApprovalAccessibility {
+    var userIsInteracting: Bool { false }
 }
 
 final class GeminiAccessibility: ApprovalAccessibility {
     private var pid: pid_t?
     private var application: AXUIElement?
 
-    init() {
+    private let findTarget: () -> pid_t?
+
+    init(findTarget: @escaping () -> pid_t? = findGemini) {
+        self.findTarget = findTarget
         AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 5)
     }
 
     func connect() -> Bool {
-        guard let found = findGemini() else {
+        guard let found = findTarget() else {
             pid = nil
             application = nil
             return false
@@ -78,22 +93,34 @@ final class GeminiAccessibility: ApprovalAccessibility {
     func press(_ element: AXUIElement) -> AXError {
         AXUIElementPerformAction(element, kAXPressAction as CFString)
     }
+
+    var userIsInteracting: Bool {
+        guard let pid, NSRunningApplication(processIdentifier: pid)?.isActive == true else { return false }
+        // 只读最近一次输入距今的时间，不监听或记录用户输入的内容。
+        let events: [CGEventType] = [.keyDown, .leftMouseDown, .leftMouseDragged, .scrollWheel]
+        return events.contains {
+            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) < 2
+        }
+    }
 }
 
 final class ApprovalRunControl {
     struct Snapshot {
         fileprivate let generation: UInt64
         let autoSwitchBackground: Bool
+        let previewOnly: Bool
     }
 
     private let condition = NSCondition()
     private var generation: UInt64 = 0
     private var running: Bool
     private var autoSwitchBackground: Bool
+    private var previewOnly: Bool
 
-    init(running: Bool = false, autoSwitchBackground: Bool = true) {
+    init(running: Bool = false, autoSwitchBackground: Bool = true, previewOnly: Bool = false) {
         self.running = running
         self.autoSwitchBackground = autoSwitchBackground
+        self.previewOnly = previewOnly
     }
 
     func setRunning(_ running: Bool) {
@@ -112,6 +139,14 @@ final class ApprovalRunControl {
         invalidate()
     }
 
+    func setPreviewOnly(_ enabled: Bool) {
+        condition.lock()
+        defer { condition.unlock() }
+        guard previewOnly != enabled else { return }
+        previewOnly = enabled
+        invalidate()
+    }
+
     private func invalidate() {
         generation &+= 1
         condition.broadcast()
@@ -121,7 +156,7 @@ final class ApprovalRunControl {
         condition.lock()
         defer { condition.unlock() }
         guard running else { return nil }
-        return Snapshot(generation: generation, autoSwitchBackground: autoSwitchBackground)
+        return Snapshot(generation: generation, autoSwitchBackground: autoSwitchBackground, previewOnly: previewOnly)
     }
 
     func isCurrent(_ snapshot: Snapshot) -> Bool {
@@ -143,6 +178,13 @@ final class ApprovalRunControl {
 
 final class ApproverCore<AX: ApprovalAccessibility> {
     typealias Element = AX.Element
+    typealias CycleResult = (status: String, connected: Bool, phase: ApprovalPhase)
+    private typealias Session = ApprovalRunControl.Snapshot
+
+    private struct ConversationKey: Hashable {
+        let name: String
+        let identifier: String?
+    }
 
     private struct Conversation {
         let element: Element
@@ -151,39 +193,60 @@ final class ApproverCore<AX: ApprovalAccessibility> {
         let selected: Bool
         var identifier: String?
 
+        var key: ConversationKey { ConversationKey(name: name, identifier: identifier) }
+
         var needsAttention: Bool {
-            status.contains("注意") || status.contains("等待") || status.contains("输入")
+            ApproverCore.isAttentionStatus(status)
         }
     }
 
     private struct Window {
         let element: Element
-        let title: String?
+        let title: String
         let conversations: [Conversation]
+        let unresolvedSelection: Bool
 
-        var conversationName: String? {
-            guard let title else { return nil }
+        var conversationName: String {
             let prefix = "Gemini - "
             return title.hasPrefix(prefix) ? String(title.dropFirst(prefix.count)) : title
         }
 
         var selection: Conversation? {
+            guard !unresolvedSelection else { return nil }
             let selected = conversations.filter(\.selected)
             if !selected.isEmpty {
                 // A different title can mean the sidebar changed before the conversation did.
                 guard selected.count == 1, selected[0].name == conversationName else { return nil }
                 return selected[0]
             }
-            guard let name = conversationName else { return nil }
-            let matching = conversations.filter { $0.name == name }
+            let matching = conversations.filter { $0.name == conversationName }
             return matching.count == 1 ? matching.first : nil
         }
+    }
+
+    private struct Prompt {
+        let button: Element
+        let container: Element
+        let description: String
+        let buttonID: String?
+        let containerID: String?
+    }
+
+    private struct SentPrompt {
+        let key: ConversationKey
+        let prompt: Prompt
+        var disappeared = false
+    }
+
+    private enum Observation {
+        case empty, changed, sent, pending, interrupted
     }
 
     private enum SwitchResult {
         case confirmed(Window, Conversation)
         case unavailable
         case unconfirmed
+        case interrupted
     }
 
     private let ax: AX
@@ -191,18 +254,36 @@ final class ApproverCore<AX: ApprovalAccessibility> {
     private let isTrusted: () -> Bool
     private let switchInterval: TimeInterval
     private let retryInterval: TimeInterval
+    private let uptime: () -> TimeInterval
+    // 只在审批串行队列读写。暂停、切换预览都不能让未确认的点击再次发出。
+    private var pending: [ConversationKey: Prompt] = [:]
+    // 已从旧容器消失的元素仍可能因界面重绘而短暂回到树中。
+    private var recentlySent = [SentPrompt]()
+    private var emptyOnce = Set<ConversationKey>()
+    private var deferredUntil: [ConversationKey: TimeInterval] = [:]
+    private var nextTarget = 0
+    private(set) var metrics = ApprovalMetrics()
+    private var deferredForInput = false
+    private var userIsInteracting: Bool {
+        guard ax.userIsInteracting else { return false }
+        deferredForInput = true
+        return true
+    }
+    private var lastPreview: (generation: UInt64, message: String)?
     var onLog: (LogKind, String, String?) -> Void = { _, _, _ in }
     var onApprove: (Int) -> Void = { _ in }
 
     init(
         accessibility: AX, control: ApprovalRunControl, isTrusted: @escaping () -> Bool,
-        switchInterval: TimeInterval = 0.15, retryInterval: TimeInterval = 1
+        switchInterval: TimeInterval = 0.15, retryInterval: TimeInterval = 0.25,
+        uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     ) {
         ax = accessibility
         self.control = control
         self.isTrusted = isTrusted
         self.switchInterval = switchInterval
         self.retryInterval = retryInterval
+        self.uptime = uptime
     }
 
     static func isApprovalLabel(_ description: String) -> Bool {
@@ -226,13 +307,32 @@ final class ApproverCore<AX: ApprovalAccessibility> {
         return ax.sameElement(lhs.element, rhs.element) && lhs.name == rhs.name
     }
 
-    private func parseConversation(_ description: String) -> (String, String)? {
-        guard let start = description.firstIndex(of: "“"), let end = description.lastIndex(of: "”"),
-              start < end else { return nil }
-        let name = String(description[description.index(after: start)..<end])
-        guard !name.isEmpty else { return nil }
-        let status = description[description.index(after: end)...]
-            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "，,")))
+    private static func isAttentionStatus(_ status: String) -> Bool {
+        let text = status.lowercased()
+        // 兼容上游记录的短状态，避免把“无需注意”“输入已完成”识别成待处理。
+        if ["注意", "等待", "输入"].contains(text) { return true }
+        return ["需要注意", "需要输入", "等待输入", "等待确认", "等待批准", "等待审批", "等待你", "等待您",
+                "needs attention", "requires attention", "needs input", "waiting for input",
+                "waiting for approval", "awaiting approval", "requires approval"].contains { text.hasPrefix($0) }
+    }
+
+    private func parseConversation(_ description: String, title: String, restoringName: String?) -> (String, String)? {
+        let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "，,"))
+        let text = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        for (open, close): (Character, Character) in [("“", "”"), ("\"", "\"")] {
+            if let start = text.firstIndex(of: open), let end = text.lastIndex(of: close), start < end {
+                let name = String(text[text.index(after: start)..<end])
+                guard !name.isEmpty else { return nil }
+                return (name, text[text.index(after: end)...].trimmingCharacters(in: separators))
+            }
+        }
+        // 同一行里还可能有“更多”等按钮。无引号、无状态时只有当前标题或原会话名才是有效线索。
+        guard !text.isEmpty else { return nil }
+        if title == text || title == "Gemini - " + text || restoringName == text { return (text, "") }
+        guard let split = text.lastIndex(where: { $0 == "，" || $0 == "," }) else { return nil }
+        let name = text[..<split].trimmingCharacters(in: .whitespaces)
+        let status = text[text.index(after: split)...].trimmingCharacters(in: separators)
+        guard !name.isEmpty, Self.isAttentionStatus(status) else { return nil }
         return (name, status)
     }
 
@@ -240,8 +340,7 @@ final class ApproverCore<AX: ApprovalAccessibility> {
         guard depth <= 25, control.isCurrent(session),
               let role: String = ax.attribute(element, kAXRoleAttribute) else { return nil }
         if role == kAXOutlineRole { return element }
-        if role == kAXStaticTextRole || role == kAXImageRole { return nil }
-        if role == kAXScrollAreaRole, let frame = ax.frame(of: element), frame.width > 300 { return nil }
+        if role == kAXStaticTextRole || role == kAXImageRole || role == kAXButtonRole { return nil }
         let children: [Element] = ax.attribute(element, kAXChildrenAttribute) ?? []
         for child in children {
             if let outline = findOutline(child, depth: depth + 1, session: session) { return outline }
@@ -249,20 +348,23 @@ final class ApproverCore<AX: ApprovalAccessibility> {
         return nil
     }
 
-    private func scanSidebar(_ window: Element, session: ApprovalRunControl.Snapshot) -> [Conversation] {
+    private func scanSidebar(_ window: Element, title: String, restoringName: String?, session: Session) -> [Conversation]? {
         guard let outline = findOutline(window, depth: 0, session: session) else { return [] }
         let selectedRows: [Element] = ax.attribute(outline, kAXSelectedRowsAttribute) ?? []
         let selectedChildren: [Element] = ax.attribute(outline, kAXSelectedChildrenAttribute) ?? []
         let selectedElements = selectedRows + selectedChildren
+        var sawSelection = !selectedElements.isEmpty
         var conversations = [Conversation]()
         func visit(_ element: Element, depth: Int, parentSelected: Bool) {
             guard depth <= 12, control.isCurrent(session),
                   let role: String = ax.attribute(element, kAXRoleAttribute) else { return }
             if role == kAXButtonRole {
-                guard let description: String = ax.attribute(element, kAXDescriptionAttribute),
-                      let (name, status) = parseConversation(description) else { return }
                 let selected = parentSelected || selectedElements.contains { ax.sameElement($0, element) } ||
                     (ax.attribute(element, kAXSelectedAttribute) as Bool? == true)
+                if selected { sawSelection = true }
+                guard let description: String = ax.attribute(element, kAXDescriptionAttribute),
+                      let (name, status) = parseConversation(description, title: title, restoringName: restoringName)
+                else { return }
                 let identifier: String? = ax.attribute(element, kAXIdentifierAttribute)
                 conversations.append(Conversation(element: element, name: name, status: status,
                                                   selected: selected, identifier: identifier))
@@ -272,10 +374,13 @@ final class ApproverCore<AX: ApprovalAccessibility> {
             let selected = parentSelected || (role == kAXRowRole &&
                 (selectedElements.contains { ax.sameElement($0, element) } ||
                  (ax.attribute(element, kAXSelectedAttribute) as Bool? == true)))
+            if selected { sawSelection = true }
             let children: [Element] = ax.attribute(element, kAXChildrenAttribute) ?? []
             for child in children { visit(child, depth: depth + 1, parentSelected: selected) }
         }
         visit(outline, depth: 0, parentSelected: false)
+        // 提供了选中行但无法从中确认会话时，不把它当成隐藏的侧栏。
+        if sawSelection && !conversations.contains(where: \.selected) { return nil }
         let identifiers = Dictionary(grouping: conversations.compactMap(\.identifier), by: { $0 })
         for index in conversations.indices {
             if let id = conversations[index].identifier, id.isEmpty || identifiers[id]?.count != 1 {
@@ -286,15 +391,15 @@ final class ApproverCore<AX: ApprovalAccessibility> {
     }
 
     private func readWindow(
-        _ element: Element, includeSidebar: Bool, session: ApprovalRunControl.Snapshot
+        _ element: Element, includeSidebar: Bool, restoringName: String? = nil, session: ApprovalRunControl.Snapshot
     ) -> Window? {
         guard control.isCurrent(session), let live = ax.mainWindow(), ax.sameElement(live, element) else { return nil }
-        let title = windowTitle(live)
-        let sidebar = includeSidebar ? scanSidebar(live, session: session) : []
+        guard let title = windowTitle(live) else { return nil }
+        let sidebar = includeSidebar ? scanSidebar(live, title: title, restoringName: restoringName, session: session) : []
         if includeSidebar {
             guard windowTitle(live) == title, let check = ax.mainWindow(), ax.sameElement(check, live) else { return nil }
         }
-        return Window(element: live, title: title, conversations: sidebar)
+        return Window(element: live, title: title, conversations: sidebar ?? [], unresolvedSelection: sidebar == nil)
     }
 
     private func windowTitle(_ window: Element) -> String? {
@@ -302,60 +407,194 @@ final class ApproverCore<AX: ApprovalAccessibility> {
         return title
     }
 
-    private func clickApprovals(
-        in window: Window, expected: Conversation?, prune: Bool, kind: LogKind,
-        session: ApprovalRunControl.Snapshot
-    ) -> Int {
-        let viewport: CGRect? = prune ? ax.frame(of: window.element) : nil
-        var changed = false
-        func visit(_ element: Element, depth: Int) -> Int {
-            guard !changed, depth <= 80, control.isCurrent(session) else { return 0 }
-            let role: String = ax.attribute(element, kAXRoleAttribute) ?? ""
-            if role == kAXStaticTextRole || role == kAXImageRole { return 0 }
-            if role == kAXButtonRole {
-                guard let description: String = ax.attribute(element, kAXDescriptionAttribute),
-                      Self.isApprovalLabel(description) else { return 0 }
-                guard let current = readWindow(window.element, includeSidebar: expected != nil, session: session),
-                      current.title == window.title,
-                      expected.map({ target in current.selection.map { sameConversation(target, $0) } ?? false }) ?? true
-                else {
-                    changed = true
-                    return 0
+    // “允许”也可能出现在无关设置中。优先匹配Gemini的审批快捷键；
+    // 没有快捷键时，必须看到同一个请求内的否定按钮。
+    private func matchesRequest(_ description: String, siblings: [Element]) -> Bool {
+        guard Self.isApprovalLabel(description) else { return false }
+        let normalized = description.lowercased().filter { !$0.isWhitespace }
+        if normalized.contains("commandreturn") || normalized.contains("⌘↩") { return true }
+        return siblings.contains { sibling in
+            guard (ax.attribute(sibling, kAXRoleAttribute) as String?) == kAXButtonRole,
+                  let text: String = ax.attribute(sibling, kAXDescriptionAttribute) else { return false }
+            let label = text.prefix { !"，,（(".contains($0) }.trimmingCharacters(in: .whitespaces).lowercased()
+            return ["拒绝", "不允许", "deny", "don't allow", "don’t allow"].contains(label)
+        }
+    }
+
+    private func identifier(_ element: Element) -> String? {
+        guard let value: String = ax.attribute(element, kAXIdentifierAttribute), !value.isEmpty else { return nil }
+        return value
+    }
+
+    private func findPrompt(in window: Window, session: Session) -> Prompt? {
+        let viewport = ax.frame(of: window.element)
+        func visit(_ parent: Element, depth: Int) -> Prompt? {
+            guard depth < 80, control.isCurrent(session),
+                  let children: [Element] = ax.attribute(parent, kAXChildrenAttribute) else { return nil }
+            for child in children {
+                guard control.isCurrent(session) else { return nil }
+                guard let role: String = ax.attribute(child, kAXRoleAttribute),
+                      role != kAXStaticTextRole, role != kAXImageRole, role != kAXOutlineRole,
+                      role != kAXToolbarRole, role != kAXWindowRole else { continue }
+                // Gemini可能为可按的审批按钮报告零尺寸，但明确在窗口外的元素不可点击。
+                if let viewport, !viewport.isEmpty, let frame = ax.frame(of: child),
+                   !frame.isEmpty, !frame.intersects(viewport) { continue }
+                if role == kAXButtonRole {
+                    guard let description: String = ax.attribute(child, kAXDescriptionAttribute),
+                          matchesRequest(description, siblings: children),
+                          (ax.attribute(child, kAXEnabledAttribute) as Bool?) != false else { continue }
+                    if let owner: Element = ax.attribute(child, kAXWindowAttribute),
+                       !ax.sameElement(owner, window.element) { continue }
+                    return Prompt(button: child, container: parent, description: description,
+                                  buttonID: identifier(child), containerID: depth == 0 ? nil : identifier(parent))
                 }
-                guard isCurrent(session) else { return 0 }
-                let result = ax.press(element)
-                guard result == .success else {
-                    onLog(.warning, "点击「允许」失败 (err=\(result.rawValue))", nil)
-                    return 0
-                }
-                onApprove(1)
-                let message = kind == .foreground ? "前台对话 · 自动点击「允许」" : ""
-                onLog(kind, message, "点击允许 \(description)")
-                return 1
+                if let prompt = visit(child, depth: depth + 1) { return prompt }
             }
-            if let viewport, !viewport.isEmpty, depth > 0, role != kAXWindowRole,
-               let frame = ax.frame(of: element), !frame.isEmpty, !frame.intersects(viewport) { return 0 }
-            let children: [Element] = ax.attribute(element, kAXChildrenAttribute) ?? []
-            var count = 0
-            for child in children where !changed && control.isCurrent(session) {
-                count += visit(child, depth: depth + 1)
-            }
-            return count
+            return nil
         }
         return visit(window.element, depth: 0)
     }
 
+    private func samePrompt(_ a: Prompt, _ b: Prompt) -> Bool {
+        ax.sameElement(a.button, b.button) && ax.sameElement(a.container, b.container) &&
+            a.description == b.description && a.buttonID == b.buttonID && a.containerID == b.containerID
+    }
+
+    private func isNewRequest(_ candidate: Prompt, after previous: Prompt) -> Bool {
+        if let id = candidate.containerID, let old = previous.containerID { return id != old }
+        if let id = candidate.buttonID, let old = previous.buttonID { return id != old }
+        // 没有稳定标识时，同一个按钮在重绘后可能有新的AX引用，等到观察到它消失。
+        return false
+    }
+
+    private func stillSelected(_ window: Window, _ expected: Conversation?, background: Bool, session: Session) -> Bool {
+        guard let current = readWindow(window.element, includeSidebar: true, session: session),
+              !current.unresolvedSelection, current.title == window.title else { return false }
+        guard let expected else { return current.conversations.isEmpty }
+        guard let selection = current.selection else { return false }
+        return sameConversation(selection, expected) && (!background || selection.needsAttention)
+    }
+
+    private func observeEmpty(
+        _ window: Window, key: ConversationKey, expected: Conversation?, session: Session
+    ) -> Observation {
+        guard pending[key] != nil || recentlySent.contains(where: { $0.key == key && !$0.disappeared }) else {
+            return .empty
+        }
+        // 请求卡片可能整体被销毁，继续读原容器永远只会得到nil。
+        // 在两轮独立扫描里核对当前窗口、会话和正文。确认中间有过空档后，
+        // 新卡片可以复用标识，但原按钮回到树中仍不能再次点击。
+        guard isCurrent(session), stillSelected(window, expected, background: false, session: session),
+              (ax.attribute(window.element, kAXChildrenAttribute) as [Element]?) != nil,
+              findPrompt(in: window, session: session) == nil,
+              windowTitle(window.element) == window.title, isCurrent(session) else {
+            emptyOnce.remove(key)
+            return .changed
+        }
+        if !emptyOnce.insert(key).inserted {
+            pending[key] = nil
+            for i in recentlySent.indices where recentlySent[i].key == key {
+                recentlySent[i].disappeared = true
+            }
+            emptyOnce.remove(key)
+        }
+        return pending[key] == nil ? .empty : .pending
+    }
+
+    private func processPrompt(
+        _ prompt: Prompt?, in window: Window, expected: Conversation?, background: Bool,
+        session: Session
+    ) -> Observation {
+        let key = expected?.key ?? ConversationKey(name: window.conversationName, identifier: nil)
+        guard let prompt else {
+            return observeEmpty(window, key: key, expected: expected, session: session)
+        }
+
+        emptyOnce.remove(key)
+        if let previous = pending[key], !isNewRequest(prompt, after: previous) { return .pending }
+        if recentlySent.contains(where: { item in
+            if ax.sameElement(item.prompt.button, prompt.button) {
+                return !isNewRequest(prompt, after: item.prompt)
+            }
+            return item.key == key && !item.disappeared &&
+                prompt.containerID != nil && item.prompt.containerID == prompt.containerID
+        }) { return .pending }
+        guard !session.previewOnly, isCurrent(session),
+              stillSelected(window, expected, background: background, session: session),
+              let fresh = findPrompt(in: window, session: session), samePrompt(prompt, fresh),
+              let live = ax.mainWindow(), ax.sameElement(live, window.element),
+              windowTitle(live) == window.title,
+              let siblings: [Element] = ax.attribute(fresh.container, kAXChildrenAttribute),
+              siblings.contains(where: { ax.sameElement($0, fresh.button) }),
+              identifier(fresh.button) == fresh.buttonID,
+              ax.sameElement(fresh.container, live) || identifier(fresh.container) == fresh.containerID,
+              (ax.attribute(fresh.button, kAXRoleAttribute) as String?) == kAXButtonRole,
+              (ax.attribute(fresh.button, kAXEnabledAttribute) as Bool?) != false,
+              (ax.attribute(fresh.button, kAXDescriptionAttribute) as String?) == fresh.description,
+              isCurrent(session) else { return .changed }
+        if background && userIsInteracting { return .interrupted }
+        guard control.isCurrent(session) else { return .interrupted }
+        // AX超时不代表Gemini没有收到这次操作。记录意图，后续各轮只观察该请求。
+        pending[key] = fresh
+        recentlySent.append(SentPrompt(key: key, prompt: fresh))
+        if recentlySent.count > 64 { emptyOnce.remove(recentlySent.removeFirst().key) }
+        let result = ax.press(fresh.button)
+        guard result == .success else {
+            onLog(.warning, "点击结果未确认，已停止重试 (err=\(result.rawValue))", nil)
+            return .pending
+        }
+        onApprove(1)
+        let scope = background ? "后台" : "当前"
+        onLog(background ? .background : .foreground, "\(scope)对话 · 已点击「允许」", nil)
+        guard let children: [Element] = ax.attribute(fresh.container, kAXChildrenAttribute),
+              !children.contains(where: { ax.sameElement($0, fresh.button) }) else {
+            onLog(.warning, "已发送点击，等待请求更新，不会重复点击", nil)
+            return .pending
+        }
+        pending[key] = nil
+        return .sent
+    }
+
+    private func observeBackground(
+        _ window: Window, selection: Conversation, previousPrompt: inout Prompt?, session: Session
+    ) -> Observation {
+        for attempt in 0..<3 {
+            if attempt > 0 && !control.wait(retryInterval, for: session) { return .interrupted }
+            guard isCurrent(session), !userIsInteracting else { return .interrupted }
+            guard let live = ax.mainWindow(), ax.sameElement(live, window.element),
+                  windowTitle(live) == window.title else { return .changed }
+            guard let prompt = findPrompt(in: window, session: session) else { continue }
+            // 侧栏和标题可能先于正文完成切换，不能点击上一会话残留的按钮。
+            if let old = previousPrompt,
+               ax.sameElement(prompt.button, old.button) ||
+                (prompt.containerID != nil && prompt.containerID == old.containerID) { continue }
+            previousPrompt = prompt
+            guard control.wait(switchInterval, for: session) else { return .interrupted }
+            return processPrompt(prompt, in: window, expected: selection, background: true, session: session)
+        }
+        return processPrompt(nil, in: window, expected: selection, background: true, session: session)
+    }
+
     private func switchConversation(
         from previous: Conversation, to target: Conversation, in element: Element,
-        session: ApprovalRunControl.Snapshot
+        restoring: Bool = false, session: Session
     ) -> SwitchResult {
-        guard let live = readWindow(element, includeSidebar: true, session: session),
+        guard !session.previewOnly, !userIsInteracting else { return .interrupted }
+        let restoringName = restoring ? target.name : nil
+        guard let live = readWindow(element, includeSidebar: true, restoringName: restoringName, session: session),
               let current = live.selection, sameConversation(current, previous),
               let destination = live.conversations.first(where: { sameConversation($0, target) }),
+              restoring || destination.needsAttention,
+              (ax.attribute(destination.element, kAXRoleAttribute) as String?) == kAXButtonRole,
+              (ax.attribute(destination.element, kAXEnabledAttribute) as Bool?) != false,
+              let description: String = ax.attribute(destination.element, kAXDescriptionAttribute),
+              let (name, status) = parseConversation(description, title: live.title, restoringName: restoringName),
+              name == destination.name, restoring || Self.isAttentionStatus(status),
               isCurrent(session) else { return .unavailable }
+        guard !userIsInteracting, isCurrent(session) else { return .interrupted }
         let result = ax.press(destination.element)
         guard result == .success else {
-            onLog(.warning, "切换到「\(target.name)」失败 (err=\(result.rawValue))", nil)
+            onLog(.warning, "切换对话失败 (err=\(result.rawValue))", nil)
             switch result {
             case .actionUnsupported, .notImplemented, .illegalArgument, .invalidUIElement: return .unavailable
             // A timeout does not prove the application will never process the action.
@@ -370,6 +609,7 @@ final class ApproverCore<AX: ApprovalAccessibility> {
             guard control.wait(min(switchInterval, max(0, remaining)), for: session), isTrusted() else {
                 return .unconfirmed
             }
+            guard !userIsInteracting else { return .interrupted }
             // Skip the sidebar traversal while the title still identifies the previous conversation.
             if previous.name != destination.name,
                let live = readWindow(element, includeSidebar: false, session: session),
@@ -379,30 +619,83 @@ final class ApproverCore<AX: ApprovalAccessibility> {
             if sameConversation(selection, destination) { return .confirmed(live, selection) }
             if !sameConversation(selection, previous) { return .unconfirmed }
         }
-        onLog(.warning, "未确认已切换到「\(target.name)」，跳过本轮后台审批", nil)
+        onLog(.warning, "未确认已切换对话，跳过本轮后台审批", nil)
         return .unconfirmed
     }
 
-    func cycle(_ session: ApprovalRunControl.Snapshot) -> (status: String, availability: ApprovalAvailability) {
-        guard control.isCurrent(session), ax.connect() else { return ("Gemini 未运行", .geminiNotRunning) }
+    private func preview(window: Window, prompt: Prompt?, targets: [Conversation], session: Session) -> CycleResult {
+        var message = prompt == nil ? "当前未发现审批按钮" : "当前对话匹配「允许」"
+        if !targets.isEmpty { message += " · 后台\(targets.count)项待查看" }
+        let detail = "仅预览 · \(window.conversationName) · \(message)"
+        if control.isCurrent(session), lastPreview?.generation != session.generation || lastPreview?.message != detail {
+            onLog(.preview, detail, "")
+            lastPreview = (session.generation, detail)
+        }
+        return (message, true, .preview)
+    }
+
+    private func nextBatch(_ targets: [Conversation]) -> [Conversation] {
+        let now = uptime()
+        deferredUntil = deferredUntil.filter { $0.value > now }
+        var batch = [Conversation]()
+        for _ in targets.indices {
+            let candidate = targets[nextTarget % targets.count]
+            nextTarget = (nextTarget + 1) % targets.count
+            if deferredUntil[candidate.key] != nil { continue }
+            batch.append(candidate)
+            if batch.count == 2 { break }
+        }
+        return batch
+    }
+
+    private func cycleStatus(_ session: Session) -> CycleResult {
+        guard control.isCurrent(session) else { return ("审批已暂停", false, .paused) }
+        guard isTrusted() else { return ("需要辅助功能权限", false, .permissionRequired) }
+        guard ax.connect() else { return ("启动Gemini后会继续检查", false, .waitingForApp) }
         guard let element = ax.mainWindow(),
-              let start = readWindow(element, includeSidebar: session.autoSwitchBackground, session: session)
-        else { return ("无窗口", .waitingForWindow) }
+              let start = readWindow(element, includeSidebar: true, session: session),
+              !start.conversationName.isEmpty else { return ("请在Gemini打开对话窗口", true, .waitingForWindow) }
+        guard (ax.attribute(element, kAXRoleAttribute) as String?) == kAXWindowRole,
+              (ax.attribute(element, kAXChildrenAttribute) as [Element]?) != nil else {
+            return ("无法读取窗口内容", true, .limited)
+        }
         let origin = start.selection
-        // Duplicate names without a selected AX element do not give us a verified identity.
-        let unconfirmed = origin == nil &&
-            (start.conversations.contains(where: \.selected) ||
-             start.conversations.filter { $0.name == start.conversationName }.count > 1)
-        let foreground = unconfirmed ? 0 : clickApprovals(
-            in: start, expected: origin, prune: origin?.needsAttention != true, kind: .foreground, session: session
-        )
-        var status = foreground == 0 ? "监视中" : "已批准 \(foreground) 项"
-        guard let origin, session.autoSwitchBackground, isCurrent(session) else { return (status, .windowAvailable) }
+        // 新建页可能仍显示历史会话。只识别已知的完整标题，且不能有选中行或同名会话。
+        if !start.unresolvedSelection, ["Gemini - 新对话", "Gemini - 新聊天"].contains(start.title),
+           !start.conversations.contains(where: { $0.selected || $0.name == start.conversationName }) {
+            return ("请在Gemini打开对话", true, .waitingForWindow)
+        }
+        guard !start.unresolvedSelection, origin != nil || start.conversations.isEmpty else {
+            return ("无法确认当前对话", true, .limited)
+        }
+        let names = Dictionary(grouping: start.conversations, by: \.name)
+        let targets = start.conversations.filter { candidate in
+            guard session.autoSwitchBackground, let origin, candidate.needsAttention,
+                  !sameConversation(candidate, origin) else { return false }
+            return origin.selected || names[candidate.name]?.count == 1
+        }
+        let prompt = findPrompt(in: start, session: session)
+        if session.previewOnly { return preview(window: start, prompt: prompt, targets: targets, session: session) }
+        lastPreview = nil
+        let waiting: CycleResult = ("上次点击待确认，已停止重试", true, .unconfirmed)
+        let changed: CycleResult = ("对话或请求已变化，等待重查", true, .limited)
+        let busy: CycleResult = ("正在操作Gemini，暂缓切换", true, .limited)
+        let scope = session.autoSwitchBackground ? "监视当前对话，空闲时检查后台" : "只处理当前对话"
+        var status: CycleResult = (scope, true, .monitoring)
+        switch processPrompt(prompt, in: start, expected: origin, background: false, session: session) {
+        case .changed: return changed
+        case .pending: return waiting
+        case .sent: status = ("已点击「允许」", true, .monitoring)
+        case .interrupted: return busy
+        case .empty: break
+        }
+
+        guard session.autoSwitchBackground, isCurrent(session) else { return status }
+        guard let origin else { return ("未识别侧栏，仅监视当前对话", true, .limited) }
+        if !targets.isEmpty && userIsInteracting { return busy }
         var last = origin
-        for target in start.conversations where target.needsAttention && !sameConversation(target, origin) {
-            // An exact but shared title can only be confirmed while AX exposes a real selection.
-            let hasDuplicateTitle = start.conversations.filter { $0.name == target.name }.count > 1
-            if hasDuplicateTitle && !origin.selected { continue }
+        var previousPrompt = prompt
+        for target in nextBatch(targets) {
             let window: Window
             let selection: Conversation
             switch switchConversation(from: last, to: target, in: element, session: session) {
@@ -411,29 +704,48 @@ final class ApproverCore<AX: ApprovalAccessibility> {
                 selection = confirmedSelection
             case .unavailable:
                 guard let current = readWindow(element, includeSidebar: true, session: session)?.selection,
-                      sameConversation(current, last) else { return (status, .windowAvailable) }
+                      sameConversation(current, last) else { return changed }
+                deferredUntil[target.key] = uptime() + 10
+                status = ("后台对话不可用，稍后重查", true, .limited)
                 continue
-            case .unconfirmed:
-                return (status, .windowAvailable)
+            case .interrupted: return busy
+            case .unconfirmed: return ("后台切换未确认", true, .limited)
             }
             last = selection
-            var total = 0
-            for attempt in 0..<3 {
-                if attempt > 0 && !control.wait(retryInterval, for: session) { break }
-                let count = clickApprovals(in: window, expected: selection, prune: false,
-                                           kind: .background, session: session)
-                total += count
-                if count == 0 { break }
+            metrics.backgroundVisits += 1
+            let observation = observeBackground(window, selection: selection,
+                                                previousPrompt: &previousPrompt, session: session)
+            switch observation {
+            case .empty, .pending:
+                // “需要注意”未必表示有审批请求。短暂退避，避免每轮切入、切回。
+                deferredUntil[target.key] = uptime() + 10
+                if observation == .pending { status = waiting }
+                else { metrics.noMatchVisits += 1 }
+            case .interrupted: return busy
+            case .changed: status = changed
+            case .sent: status = ("已点击后台「允许」", true, .monitoring)
             }
-            if total > 0 {
-                onLog(.background, "后台「\(target.name)」批准 \(total) 项", nil)
-                status = "已批准·\(target.name)"
+            if observation == .changed || observation == .pending { break }
+        }
+        if !sameConversation(origin, last) {
+            switch switchConversation(from: last, to: origin, in: element, restoring: true, session: session) {
+            case .confirmed: break
+            case .interrupted: return busy
+            case .unconfirmed, .unavailable: return ("未能确认切回原对话", true, .limited)
             }
         }
-        if !sameConversation(origin, last),
-           case .confirmed = switchConversation(from: last, to: origin, in: element, session: session) {
-            onLog(.background, "", "切回「\(origin.name)」")
-        }
-        return (status, .windowAvailable)
+        if targets.contains(where: { pending[$0.key] != nil }) { return waiting }
+        return status
+    }
+
+    func cycle(_ session: ApprovalRunControl.Snapshot) -> CycleResult {
+        let started = uptime()
+        deferredForInput = false
+        let result = cycleStatus(session)
+        metrics.lastCycleMilliseconds = Int((max(0, uptime() - started) * 1000).rounded())
+        if deferredForInput { metrics.inputDeferrals += 1 }
+        guard control.isCurrent(session) else { return ("审批已暂停", result.connected, .paused) }
+        guard isTrusted() else { return ("需要辅助功能权限", result.connected, .permissionRequired) }
+        return result
     }
 }
