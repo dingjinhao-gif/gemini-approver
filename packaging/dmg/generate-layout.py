@@ -21,7 +21,9 @@ WINDOW_WIDTH, WINDOW_HEIGHT = 660, 452
 ICON_POSITIONS = {
     "GeminiApprover.app": (178, 210),
     "Applications": (482, 210),
-    "使用说明.txt": (330, 310),
+    "使用说明.txt": (180, 318),
+    "README.txt": (330, 318),
+    "LICENSE": (480, 318),
 }
 
 

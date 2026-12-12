@@ -1,6 +1,6 @@
 # DMG安装界面
 
-`build-dmg.sh`把`install.tiff`和`finder-layout.DS_Store`放进DMG。打开映像时，Finder会显示蓝紫色背景和拖拽箭头，左侧是GeminiApprover，右侧是「应用程序」，下方保留使用说明。
+`build-dmg.sh`把`install.tiff`和`finder-layout.DS_Store`放进DMG。打开映像时，Finder会显示蓝紫色背景和拖拽箭头，左侧是GeminiApprover，右侧是「应用程序」，下方依次显示中文使用说明、英文README.txt和LICENSE。
 
 - `install.tiff`包含660×420及1320×840两套位图，供普通显示器和Retina显示器使用。DMG里放在`/.background/install.tiff`。
 - `finder-layout.DS_Store`保存Finder的图标位置、窗口尺寸和背景引用。引用绑定到`GeminiApprover`卷名和上述路径。调整DMG文件名或版本号时，可以继续使用同一套布局。

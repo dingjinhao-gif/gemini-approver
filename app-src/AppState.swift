@@ -16,7 +16,7 @@ enum AppSheet: String, Identifiable {
 }
 
 func appVersionString() -> String {
-    Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "开发版"
+    Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? L("开发版")
 }
 
 // 辅助功能树只能在这条串行队列上访问。取消信号可以从主线程安全地打断等待。
@@ -52,7 +52,7 @@ private final class ApprovalWorker: @unchecked Sendable {
         let sample: ApprovalMetrics?
         if !check() {
             sample = nil
-            result = ("辅助功能权限已撤销", false, .permissionRequired)
+            result = (L("辅助功能权限已撤销"), false, .permissionRequired)
         } else {
             do {
                 result = try ProcessLease.withLease(.desktop, directory: locks) {
@@ -91,6 +91,7 @@ final class AppState: ObservableObject {
     let bridge: BridgeWatcher
     let bridgeRoot: URL
     let guide: String?
+    @Published private var approvalLease: ProcessLease?
     @Published private(set) var running = false
     @Published private(set) var trusted: Bool
     @Published private(set) var phase: ApprovalPhase = .paused
@@ -170,7 +171,7 @@ final class AppState: ObservableObject {
         bridgeRoot = home.appendingPathComponent("gemini-bridge", isDirectory: true)
         bridge = BridgeWatcher(root: bridgeRoot, scanInterval: scanInterval)
         fileLog = FileLog(url: home.appendingPathComponent("gemini-approver/app.log"))
-        let url = protocolURL ?? Bundle.main.url(forResource: "BRIDGE", withExtension: "md")
+        let url = protocolURL ?? AppLanguage.guideURL
         guide = url.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
         fileLog.setRetentionDays(days)
         bridge.setRetentionDays(days)
@@ -187,69 +188,76 @@ final class AppState: ObservableObject {
         else { bridge.refresh() }
     }
 
+    // cancel()不会等正在执行的检查结束。释放本次会话的锁后才允许重新开始。
+    var pausing: Bool { !running && approvalLease != nil }
+
     var approvalTitle: String {
-        guard trusted else { return "需要辅助功能权限" }
+        if pausing { return L("正在暂停") }
+        guard trusted else { return L("需要辅助功能权限") }
         switch phase {
-        case .paused: return "已暂停"
-        case .permissionRequired: return "需要辅助功能权限"
-        case .waitingForApp: return "等待Gemini启动"
-        case .waitingForWindow: return "等待Gemini窗口"
-        case .monitoring: return "正在监视"
-        case .preview: return "正在预览"
-        case .limited: return running ? "部分功能受限" : "暂时无法开始"
-        case .unconfirmed: return "等待确认"
+        case .paused: return L("已暂停")
+        case .permissionRequired: return L("需要辅助功能权限")
+        case .waitingForApp: return L("等待Gemini启动")
+        case .waitingForWindow: return L("等待Gemini窗口")
+        case .monitoring: return L("正在监视")
+        case .preview: return L("正在预览")
+        case .limited: return running ? L("部分功能受限") : L("暂时无法开始")
+        case .unconfirmed: return L("等待审批结果")
         }
     }
 
     var approvalDetail: String {
-        if !trusted { return "在系统设置的“隐私与安全性”中允许辅助功能访问。" }
+        if !trusted { return L("在系统设置的“隐私与安全性”中允许辅助功能访问。") }
         if !detail.isEmpty { return detail }
-        if previewOnly { return "只显示匹配结果，不点击按钮或切换对话。" }
-        if autoSwitchBackground { return "空闲时会短暂切换对话，处理后尝试切回。" }
-        return "只在当前对话中自动点击“允许”。"
+        if previewOnly { return L("只显示匹配结果，不点击按钮或切换对话。") }
+        if autoSwitchBackground { return L("空闲时会短暂切换对话，处理后尝试切回。") }
+        return L("只在当前对话中自动点击“允许”。")
     }
 
-    var scope: String { previewOnly ? "仅预览" : autoSwitchBackground ? "包含后台对话" : "当前对话" }
+    var scope: String { previewOnly ? L("仅预览") : autoSwitchBackground ? L("包含后台对话") : L("当前对话") }
     var actionTitle: String {
-        if !trusted { return "请求授权" }
-        if running { return previewOnly ? "停止预览" : "暂停审批" }
-        return previewOnly ? "开始预览" : "开始审批"
+        if pausing { return L("正在暂停") }
+        if !trusted { return L("请求授权") }
+        if running { return previewOnly ? L("停止预览") : L("暂停审批") }
+        return previewOnly ? L("开始预览") : L("开始审批")
     }
 
     var relayTitle: String {
-        if inspecting { return "正在检查" }
-        if pendingReview != nil { return "等待确认" }
-        if !relayRequested && !relay.runningIDs.isEmpty { return "已停止接收" }
-        if relayRequested && relay.phase == .off { return "正在开启" }
+        if inspecting { return L("正在检查") }
+        if pendingReview != nil { return L("请审阅积压命令") }
+        if !relayRequested && !relay.runningIDs.isEmpty { return L("已停止接收") }
+        if relayRequested && relay.phase == .off { return L("正在开启") }
         switch relay.phase {
-        case .off: return "已关闭"
-        case .waitingForLock: return "等待其他实例退出"
-        case .listening: return "接收中"
-        case .draining: return "正在收尾"
-        case .blocked: return "需要处理"
-        case .stopping: return "正在停止"
+        case .off: return L("已关闭")
+        case .waitingForLock: return L("等待其他实例退出")
+        case .listening: return L("接收中")
+        case .draining: return L("正在收尾")
+        case .blocked: return L("需要处理")
+        case .stopping: return L("正在停止")
         }
     }
 
     var taskSummary: String {
         let queueCount = pendingReview?.count ?? relay.queuedIDs.count
-        var text = "\(relay.runningIDs.count)项运行中 · \(queueCount)项排队"
-        if relay.pendingCount > 0 { text += " · \(relay.pendingCount)项待投递" }
+        var text = L("%lld项运行中 · %lld项排队", Int64(relay.runningIDs.count), Int64(queueCount))
+        if relay.pendingCount > 0 { text += L(" · %lld项待投递", Int64(relay.pendingCount)) }
         return text
     }
 
     var hasActivity: Bool { running || relayRequested || !relay.runningIDs.isEmpty || inspecting || pendingReview != nil }
-    var statusSummary: String { "审批\(approvalTitle) · 中继\(relayTitle) · \(taskSummary)" }
+    var canOpenSheet: Bool { sheet == nil && !closing }
+    var canToggleRelay: Bool { relayRequested || (canOpenSheet && !inspecting) }
+    var statusSummary: String { L("审批%@ · 中继%@ · %@", approvalTitle, relayTitle, taskSummary) }
 
     func refreshPermission() {
         let granted = permission()
         if granted != trusted {
             trusted = granted
-            if granted { appendLog(.system, "已授予辅助功能权限") }
+            if granted { appendLog(.system, L("已授予辅助功能权限")) }
         }
         if !granted && running {
             pause()
-            appendLog(.warning, "辅助功能权限已撤销，审批已暂停")
+            appendLog(.warning, L("辅助功能权限已撤销，审批已暂停"))
         }
     }
 
@@ -269,22 +277,25 @@ final class AppState: ObservableObject {
 
     func start() {
         refreshPermission()
-        guard trusted, !running, !closing else { return }
+        guard trusted, !running, !pausing, !closing else { return }
         do {
-            let lease = try ProcessLease.acquire(.approval, directory: lockDirectory)
+            approvalLease = try ProcessLease.acquire(.approval, directory: lockDirectory)
             control.setRunning(true)
             running = true
             phase = .waitingForWindow
-            detail = "正在检查Gemini窗口…"
+            detail = L("正在检查Gemini窗口…")
             lastScan = nil
             updatePower()
-            appendLog(.system, previewOnly ? "开始预览，仅检查当前对话" : "开始自动审批 · \(scope)")
+            appendLog(.system, previewOnly ? L("开始预览，仅检查当前对话") : L("开始自动审批 · %@", scope))
             let worker = self.worker
             let timer = DispatchSource.makeTimerSource(queue: worker.queue)
             timer.schedule(deadline: .now(), repeating: .milliseconds(1500), leeway: .milliseconds(100))
             timer.setEventHandler { @Sendable [weak self] in
                 guard let self else { return }
-                withExtendedLifetime(lease) { worker.tick(owner: self) }
+                worker.tick(owner: self)
+            }
+            timer.setCancelHandler { @Sendable [weak self] in
+                DispatchQueue.main.async { self?.approvalLease = nil }
             }
             self.timer = timer
             timer.resume()
@@ -312,17 +323,17 @@ final class AppState: ObservableObject {
         phase = .paused
         detail = ""
         updatePower()
-        appendLog(.system, "已暂停\(previewOnly ? "预览" : "自动审批")")
+        appendLog(.system, previewOnly ? L("已暂停预览") : L("已暂停自动审批"))
     }
 
     private func updatePower() {
         powerFailed = false
         if running && preventDisplaySleep && !powerOn {
             let result = IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
-                IOPMAssertionLevel(kIOPMAssertionLevelOn), "GeminiApprover监视期间保持屏幕唤醒" as CFString, &assertion)
+                IOPMAssertionLevel(kIOPMAssertionLevelOn), L("GeminiApprover监视期间保持屏幕唤醒") as CFString, &assertion)
             powerOn = result == kIOReturnSuccess
             powerFailed = !powerOn
-            if powerFailed { appendLog(.warning, "未能保持屏幕唤醒，请检查电源设置") }
+            if powerFailed { appendLog(.warning, L("未能保持屏幕唤醒，请检查电源设置")) }
         } else if powerOn && (!running || !preventDisplaySleep) {
             IOPMAssertionRelease(assertion)
             powerOn = false
@@ -345,11 +356,11 @@ final class AppState: ObservableObject {
                 if automatic && self.startAtLaunch && ids.isEmpty {
                     self.enableRelay(including: [], onLaunch: true)
                 } else if automatic {
-                    self.appendLog(.warning, "上次有\(ids.count)项排队，中继等待确认")
+                    self.appendLog(.warning, L("上次有%lld项排队，中继等待确认", Int64(ids.count)))
                 }
             case .failure(let error):
-                self.appendLog(.warning, "无法检查收件箱 · \(error.localizedDescription)")
-                self.showNotice("检查失败 · \(error.localizedDescription)")
+                self.appendLog(.warning, L("无法检查收件箱 · %@", error.localizedDescription))
+                self.showNotice(L("检查失败 · %@", error.localizedDescription))
             }
         }
     }
@@ -358,7 +369,6 @@ final class AppState: ObservableObject {
         inspection += 1
         pendingReview = nil
         inspecting = false
-        if !relayRequested { setLaunchPreference(false) }
     }
 
     func setLaunchPreference(_ value: Bool) {
@@ -381,7 +391,7 @@ final class AppState: ObservableObject {
         relayRequested = false
         cancelReview()
         if interrupt { bridge.interruptAll() } else { bridge.stop() }
-        appendLog(.system, interrupt ? "已请求中断运行中的命令" : "中继已停止接收新命令")
+        appendLog(.system, interrupt ? L("已请求中断运行中的命令") : L("中继已停止接收新命令"))
     }
 
     func stopAll() {
@@ -413,7 +423,7 @@ final class AppState: ObservableObject {
         logQueue.async { [weak self, fileLog] in
             do { try fileLog.append(line) }
             catch {
-                DispatchQueue.main.async { [weak self] in self?.showNotice("无法写入日志 · \(error.localizedDescription)") }
+                DispatchQueue.main.async { [weak self] in self?.showNotice(L("无法写入日志 · %@", error.localizedDescription)) }
             }
         }
     }
@@ -424,7 +434,7 @@ final class AppState: ObservableObject {
         bridge.clearHistory { [weak self] result in
             guard let self else { return }
             if case .failure(let error) = result {
-                self.showNotice("清理未完成 · \(error.localizedDescription)")
+                self.showNotice(L("清理未完成 · %@", error.localizedDescription))
                 return
             }
             self.logQueue.async { [weak self, fileLog = self.fileLog] in
@@ -433,8 +443,8 @@ final class AppState: ObservableObject {
                     switch cleared {
                     case .success:
                         self?.clearList()
-                        self?.showNotice("已清理本地日志和已完成任务的内容")
-                    case .failure(let error): self?.showNotice("清理未完成 · \(error.localizedDescription)")
+                        self?.showNotice(L("已清理本地日志和已完成任务的内容"))
+                    case .failure(let error): self?.showNotice(L("清理未完成 · %@", error.localizedDescription))
                     }
                 }
             }
@@ -447,17 +457,17 @@ final class AppState: ObservableObject {
             DispatchQueue.main.async { [weak self] in
                 do {
                     try result.get()
-                    if !NSWorkspace.shared.open(fileLog.url) { self?.showNotice("请在访达打开\(fileLog.url.path)") }
-                } catch { self?.showNotice("无法打开日志 · \(error.localizedDescription)") }
+                    if !NSWorkspace.shared.open(fileLog.url) { self?.showNotice(L("请在访达打开%@", fileLog.url.path)) }
+                } catch { self?.showNotice(L("无法打开日志 · %@", error.localizedDescription)) }
             }
         }
     }
 
     func copyGuide() {
-        guard let guide else { showNotice("安装包缺少BRIDGE.md"); return }
+        guard let guide else { showNotice(L("安装包缺少BRIDGE.md")); return }
         NSPasteboard.general.clearContents()
         let ok = NSPasteboard.general.setString(guide, forType: .string)
-        showNotice(ok ? "中继协议已复制" : "写入剪贴板失败")
+        showNotice(ok ? L("中继协议已复制") : L("写入剪贴板失败"))
     }
 
     func showNotice(_ message: String) {

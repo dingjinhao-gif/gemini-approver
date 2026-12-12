@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd -P "$(dirname "$0")/.."
-bridge_sources=(app-src/BridgeWatcher.swift)
+source scripts/swift-sources.sh
 
 # 两个语言版本中的首条请求必须与可运行样本逐字相同。
 for guide in BRIDGE.md BRIDGE.en.md; do

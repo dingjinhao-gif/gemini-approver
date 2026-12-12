@@ -7,14 +7,14 @@ struct GeminiApproverCLI {
         do {
             let session = try WatcherSession()
             guard AXIsProcessTrusted() else {
-                fputs("未授权辅助功能，请先为启动命令的终端授权，再重新启动。\n", stderr)
+                fputs(L("未授权辅助功能，请先为启动命令的终端授权，再重新启动。") + "\n", stderr)
                 exit(EX_NOPERM)
             }
             try ProcessLease.withLease(.approval) {
                 try run(session)
             }
         } catch {
-            fputs("无法启动监视器：\(error.localizedDescription)\n", stderr)
+            fputs(L("无法启动监视器：%@", error.localizedDescription) + "\n", stderr)
             exit(EX_TEMPFAIL)
         }
     }
@@ -41,11 +41,11 @@ struct GeminiApproverCLI {
         }
 
         try watcher.reportReady()
-        log(watcher.background ? "开始监视前后台对话" : "开始监视当前对话")
+        log(watcher.background ? L("开始监视前后台对话") : L("开始监视当前对话"))
         var previousStatus = ""
         while let session = control.snapshot() {
             guard AXIsProcessTrusted() else {
-                log("辅助功能授权已撤销，已停止审批。恢复授权后请手动启动。")
+                log(L("辅助功能授权已撤销，已停止审批。恢复授权后请手动启动。"))
                 exit(EX_NOPERM)
             }
             var delay: TimeInterval = 1.5

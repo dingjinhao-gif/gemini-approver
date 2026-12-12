@@ -2,11 +2,14 @@
 set -euo pipefail
 cd -P "$(dirname "$0")/.."
 
+source scripts/swift-sources.sh
 test_dir=$(mktemp -d "${TMPDIR:-/tmp}/gemini-watcher-test.XXXXXX")
 checkout="$test_dir/fork with spaces"
 mkdir "$checkout"
 cp start.sh stop.sh "$checkout/"
-swiftc -O -parse-as-library app-src/WatcherSession.swift app-src/ProcessLease.swift tests/watcher-fixture.swift \
+mkdir "$checkout/scripts"
+cp -p scripts/swift-sources.sh "$checkout/scripts/"
+swiftc -O -parse-as-library "${watcher_sources[@]}" tests/watcher-fixture.swift \
     -o "$checkout/gemini_v3"
 cd "$checkout"
 cleanup() {
@@ -37,6 +40,8 @@ test "$(stat -f %Lp .gemini_v3-state)" = 700
 test "$(stat -f %Lp gemini_v3.log)" = 600
 mkdir "$test_dir/other"
 cp start.sh stop.sh gemini_v3 "$test_dir/other/"
+mkdir "$test_dir/other/scripts"
+cp -p scripts/swift-sources.sh "$test_dir/other/scripts/"
 if "$test_dir/other/start.sh" >"$test_dir/conflict" 2>&1; then
     echo "不同检出目录重复启动成功" >&2
     exit 1

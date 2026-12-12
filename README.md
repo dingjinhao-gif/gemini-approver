@@ -35,5 +35,5 @@ Screenshots show the native app with simulated activity. [See the menu bar and p
 
 - [Privacy, stored files and uninstalling](docs/en/privacy.md) · [Controls and CLI](docs/en/reference.md)
 - [Command relay protocol](BRIDGE.en.md) · [Try a local example in a temporary directory](examples/README.en.md)
-- [Contributing](CONTRIBUTING.md) · [Report a security issue privately](SECURITY.md) · [Architecture](docs/architecture.md)
+- [Contributing](CONTRIBUTING.md) · [Report a security issue privately](SECURITY.md) · [Architecture](docs/architecture.md) · [Translations](docs/internationalization.md)
 - [Changelog](CHANGELOG.md) · [MIT license](LICENSE)

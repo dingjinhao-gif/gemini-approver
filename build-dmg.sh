@@ -16,7 +16,9 @@ fi
 
 app_name=GeminiApprover
 executable_name=GeminiApprover
-version=1.7.0
+source scripts/swift-sources.sh
+bash scripts/check-release.sh
+version=$(cat VERSION)
 min_macos=12.0
 sign_identity=${GEMINI_APPROVER_SIGN_IDENTITY:--}
 output_dir=${GEMINI_APPROVER_OUTPUT_DIR:-$PWD}
@@ -39,20 +41,12 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 app="$stage/image/$app_name.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-app_sources=()
-for source in app-src/*.swift; do
-    case "$source" in
-        app-src/axtool.swift|app-src/WatcherSession.swift) continue ;;
-    esac
-    app_sources+=("$source")
-done
-
 for arch in "${architectures[@]}"; do
     target="$arch-apple-macosx$min_macos"
     swiftc -O -parse-as-library -sdk "$sdk" -target "$target" \
         "${app_sources[@]}" -o "$stage/$executable_name-$arch"
     swiftc -O -parse-as-library -sdk "$sdk" -target "$target" \
-        app-src/ProcessLease.swift app-src/axtool.swift -o "$stage/axtool-$arch"
+        "${ax_sources[@]}" -o "$stage/axtool-$arch"
 done
 
 for name in "$executable_name" axtool; do
@@ -73,13 +67,19 @@ for name in "$executable_name" axtool; do
     done
 done
 
-cp BRIDGE.md "$app/Contents/Resources/BRIDGE.md"
+for locale in en zh-Hans; do
+    destination="$app/Contents/Resources/$locale.lproj"
+    ditto "resources/$locale.lproj" "$destination"
+    if [[ "$locale" == en ]]; then guide=BRIDGE.en.md; else guide=BRIDGE.md; fi
+    cp "$guide" "$destination/BRIDGE.md"
+done
 cp app-src/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleExecutable</key><string>$executable_name</string>
     <key>CFBundleIdentifier</key><string>com.dingjinhao.gemini-approver</string>
     <key>CFBundleName</key><string>$app_name</string>
@@ -95,18 +95,28 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 plutil -lint "$app/Contents/Info.plist"
-codesign --force --sign "$sign_identity" "$app/Contents/MacOS/axtool"
-codesign --force --sign "$sign_identity" "$app"
+sign_flags=(--force --sign "$sign_identity")
+if [[ ${GEMINI_APPROVER_RELEASE_MODE:-test} == developer-id ]]; then
+    [[ "$sign_identity" == "Developer ID Application: "* && -n ${GEMINI_APPROVER_KEYCHAIN:-} ]] || exit 1
+    sign_flags+=(--keychain "$GEMINI_APPROVER_KEYCHAIN" --options runtime --timestamp)
+fi
+codesign "${sign_flags[@]}" "$app/Contents/MacOS/axtool"
+codesign "${sign_flags[@]}" "$app"
 codesign --verify --deep --strict "$app"
 
 ln -s /Applications "$stage/image/Applications"
-cp 使用说明.txt "$stage/image/"
-swift packaging/dmg/set-guide-icon.swift "$stage/image/使用说明.txt"
+for guide in 使用说明.txt README.txt LICENSE; do
+    cp "$guide" "$stage/image/"
+    swift packaging/dmg/set-guide-icon.swift "$stage/image/$guide"
+done
 mkdir "$stage/image/.background"
 cp packaging/dmg/install.tiff "$stage/image/.background/"
 cp packaging/dmg/finder-layout.DS_Store "$stage/image/.DS_Store"
 hdiutil create -quiet -fs HFS+ -volname "$app_name" -srcfolder "$stage/image" \
     -format UDZO "$stage/$dmg_name"
+if [[ ${GEMINI_APPROVER_RELEASE_MODE:-test} == developer-id ]]; then
+    codesign --force --timestamp --sign "$sign_identity" --keychain "$GEMINI_APPROVER_KEYCHAIN" "$stage/$dmg_name"
+fi
 hdiutil verify -quiet "$stage/$dmg_name"
 
 mkdir -p bin

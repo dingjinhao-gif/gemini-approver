@@ -350,9 +350,10 @@ private func testPhasesAndPreview() {
         messages.append(text)
         precondition(detail == "")
     }
-    core.onApprove = { _ in preconditionFailure("预览不应该计数") }
+    core.onApprove = { _ in preconditionFailure(L("预览不应该计数")) }
     let preview = core.cycle(session)
-    precondition(preview.phase == .preview && preview.status.contains("允许") && preview.status.contains("后台1"))
+    let summary = L("%@ · 后台%lld项待查看", L("当前对话匹配「%@」", "允许"), Int64(1))
+    precondition(preview.phase == .preview && preview.status == summary)
     _ = core.cycle(session)
     precondition(messages.count == 1 && messages[0].contains("当前任务") && ax.presses.isEmpty)
     control.setPreviewOnly(false)
@@ -611,7 +612,7 @@ private func testBoundedBackgroundScan() {
     ax.activate("首页")
     let (core, session) = watcher(ax)
     _ = core.cycle(session)
-    print("101个模拟会话，首轮读取\(ax.reads)次，含切回共切换\(ax.presses.count)次")
+    print(L("101个模拟会话，首轮读取%lld次，含切回共切换%lld次", Int64(ax.reads), Int64(ax.presses.count)))
     precondition(ax.presses == ["row0", "row1", "origin"] && ax.reads < 5000)
     precondition(core.metrics.backgroundVisits == 2 && core.metrics.noMatchVisits == 2)
     _ = core.cycle(session)
@@ -646,6 +647,6 @@ struct ApprovalTests {
         testLegacyAttentionStatus()
         testUnquotedControlsInSelectedRow()
         testBoundedBackgroundScan()
-        print("25 组自动审批回归测试通过")
+        print(L("%lld组自动审批回归测试通过", Int64(25)))
     }
 }
