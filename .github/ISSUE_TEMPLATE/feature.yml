@@ -1,0 +1,17 @@
+name: 功能建议 / Feature request
+description: 说明使用场景和预期效果 / Describe the task and the desired outcome
+body:
+  - type: textarea
+    id: task
+    attributes:
+      label: 你想完成什么，哪里遇到困难？ / What are you trying to do and where do you get stuck?
+      description: 使用虚构例子。 / Use fictional examples without personal data.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 如何判断改动有效？ / What would a successful result look like?
+      description: 请说明是否会影响默认开关、权限、旧脚本或其他语言。 / Mention changes to defaults, permissions, scripts or other languages.
+    validations:
+      required: true
