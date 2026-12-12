@@ -36,4 +36,4 @@ GeminiApprover是一个macOS菜单栏工具，能在Mac版Gemini里找到“允�
 - [隐私、数据位置与卸载](docs/zh-CN/privacy.md) · [设置、任务和命令行](docs/zh-CN/reference.md)
 - [命令中继协议](BRIDGE.md) · [在临时目录运行一个示例](examples/README.md)
 - [参与贡献](CONTRIBUTING.md) · [私下反馈安全问题](SECURITY.md) · [架构与测试](docs/architecture.md) · [翻译指南](docs/internationalization.md)
-- [更新日志](CHANGELOG.md) · [MIT许可证](LICENSE)
+- [更新日志](CHANGELOG.md) · [发布手册](docs/releasing.md) · [MIT许可证](LICENSE)

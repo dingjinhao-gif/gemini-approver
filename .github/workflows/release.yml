@@ -1,0 +1,80 @@
+name: 验证标签并发布macOS安装包
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: >-
+      github.repository == 'dingjinhao-gif/gemini-approver' &&
+      github.event.created && !github.event.deleted && github.ref_protected
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 仅允许默认分支已有的提交
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          git merge-base --is-ancestor HEAD "refs/remotes/origin/$DEFAULT_BRANCH"
+          bash scripts/check-release.sh "$GITHUB_REF_NAME"
+      - run: bash tests/run.sh
+      - run: ./build.sh
+
+  release:
+    needs: validate
+    runs-on: macos-latest
+    environment: release
+    permissions:
+      contents: write
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: 核对版本和目标提交
+        run: |
+          bash scripts/check-release.sh "$GITHUB_REF_NAME"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir "$RUNNER_TEMP/release"
+          echo "GEMINI_APPROVER_OUTPUT_DIR=$RUNNER_TEMP/release" >> "$GITHUB_ENV"
+      - name: 构建临时签名测试版
+        if: vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'test'
+        env:
+          GEMINI_APPROVER_SIGN_IDENTITY: "-"
+        run: ./build-dmg.sh --no-install
+      - name: 正式版签名与公证
+        if: vars.RELEASE_MODE == 'developer-id'
+        env:
+          GEMINI_APPROVER_RELEASE_MODE: developer-id
+          GEMINI_APPROVER_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: bash scripts/sign-release.sh
+      - name: 验证最终镜像并计算校验值
+        env:
+          GEMINI_APPROVER_RELEASE_MODE: ${{ vars.RELEASE_MODE || 'test' }}
+        run: |
+          dmg="GeminiApprover-$(cat VERSION).dmg"
+          bash tests/verify-package.sh "$GEMINI_APPROVER_OUTPUT_DIR/$dmg"
+          cd "$GEMINI_APPROVER_OUTPUT_DIR"
+          shasum -a 256 "$dmg" > SHA256SUMS
+          shasum -a 256 -c SHA256SUMS
+      - name: 上传草稿并回读核验，仅公证版公开发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GEMINI_APPROVER_RELEASE_MODE: ${{ vars.RELEASE_MODE || 'test' }}
+        run: bash scripts/publish-release.sh
