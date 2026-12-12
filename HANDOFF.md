@@ -1,6 +1,6 @@
 # GeminiApprover交接文档
 
-本文保留2026年12月9日的v1.4.0实机记录。当前版本的默认设置、安装和测试请查阅[README](README.md)，协议见[BRIDGE.md](BRIDGE.md)。
+本文保留2026年12月9日的v1.4.0实机记录。当前版本的默认设置、安装和测试请查阅[中文首页](README.zh-CN.md)，协议见[BRIDGE.md](BRIDGE.md)。
 
 ## 这是什么
 
