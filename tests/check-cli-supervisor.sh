@@ -6,27 +6,17 @@ test_dir=$(mktemp -d "${TMPDIR:-/tmp}/gemini-watcher-test.XXXXXX")
 checkout="$test_dir/fork with spaces"
 mkdir "$checkout"
 cp start.sh stop.sh "$checkout/"
+swiftc -O -parse-as-library app-src/WatcherSession.swift app-src/ProcessLease.swift tests/watcher-fixture.swift \
+    -o "$checkout/gemini_v3"
 cd "$checkout"
 cleanup() {
     ./stop.sh >/dev/null 2>&1 || true
+    if [[ -x "$test_dir/other/stop.sh" ]]; then "$test_dir/other/stop.sh" >/dev/null 2>&1 || true; fi
     rm -rf -- "$test_dir"
 }
 trap cleanup EXIT
 
 # 只启动测试进程，检查重启与停机，不接触辅助功能。
-cat <<'FAKE' | xcrun clang -x c - -o gemini_v3
-#include <stdio.h>
-#include <unistd.h>
-
-int main(void) {
-    FILE *log = fopen("fake-pids", "a");
-    if (log == NULL) return 1;
-    fprintf(log, "%d\n", getpid());
-    fclose(log);
-    sleep(60);
-    return 0;
-}
-FAKE
 ./stop.sh
 ./start.sh > "$test_dir/first" &
 first=$!
@@ -42,6 +32,16 @@ for ((attempt = 0; attempt < 50; attempt++)); do
     sleep 0.1
 done
 test "$(wc -l < fake-pids | tr -d ' ')" = 1
+test ! -e background
+test "$(stat -f %Lp .gemini_v3-state)" = 700
+test "$(stat -f %Lp gemini_v3.log)" = 600
+mkdir "$test_dir/other"
+cp start.sh stop.sh gemini_v3 "$test_dir/other/"
+if "$test_dir/other/start.sh" >"$test_dir/conflict" 2>&1; then
+    echo "不同检出目录重复启动成功" >&2
+    exit 1
+fi
+grep -q '另一实例正在自动审批' "$test_dir/conflict"
 child=$(tail -n 1 fake-pids)
 kill -TERM "$child"
 for ((attempt = 0; attempt < 50; attempt++)); do
@@ -57,6 +57,50 @@ if kill -0 "$child" 2>/dev/null; then
 fi
 test ! -e .gemini_v3-state/monitor.pid
 ./stop.sh
+
+# 强制终止监督进程。子进程应主动退出，不依赖随后执行的stop.sh。
+./start.sh --background
+test -f background
+child=$(tail -n 1 fake-pids)
+kill -KILL "$(cat .gemini_v3-state/monitor.pid)"
+for ((attempt = 0; attempt < 50; attempt++)); do
+    kill -0 "$child" 2>/dev/null || break
+    sleep 0.1
+done
+if kill -0 "$child" 2>/dev/null; then
+    echo "监督进程失联后监视器仍在运行" >&2
+    exit 1
+fi
+./stop.sh
+
+# 子进程未就绪就退出，启动必须失败且不能进入重试循环。
+rm fake-pids
+touch fail-startup
+if ./start.sh; then echo "监视器未就绪仍报告成功" >&2; exit 1; fi
+test ! -e .gemini_v3-state/monitor.pid
+test "$(wc -l < fake-pids | tr -d ' ')" = 1
+rm fail-startup fake-pids
+
+# 撤权后不应自行恢复。意外崩溃有三次按指数退避的重试机会。
+./start.sh
+touch revoked
+for ((attempt = 0; attempt < 50; attempt++)); do
+    [[ -e .gemini_v3-state/monitor.pid ]] || break
+    sleep 0.1
+done
+test ! -e .gemini_v3-state/monitor.pid
+test "$(wc -l < fake-pids | tr -d ' ')" = 1
+rm revoked fake-pids
+./start.sh
+touch crash
+for ((attempt = 0; attempt < 150; attempt++)); do
+    [[ -e .gemini_v3-state/monitor.pid ]] || break
+    sleep 0.1
+done
+test ! -e .gemini_v3-state/monitor.pid
+test "$(wc -l < fake-pids | tr -d ' ')" = 4
+grep -q '已停止自动重启' gemini_v3.log
+rm crash
 
 # 新脚本能识别并停掉同一检出目录里仍在运行的旧监督进程。
 rm fake-pids

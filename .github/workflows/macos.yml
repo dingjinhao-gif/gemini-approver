@@ -22,6 +22,9 @@ jobs:
         env:
           GEMINI_APPROVER_SIGN_IDENTITY: "-"
           GEMINI_APPROVER_OUTPUT_DIR: ${{ runner.temp }}/gemini-approver
-        run: ./build-dmg.sh --no-install
-      - name: 检查DMG内容
+          GEMINI_APPROVER_INSTALL_DIR: ${{ runner.temp }}/unexpected-install
+        run: |
+          ./build-dmg.sh
+          test ! -e "$GEMINI_APPROVER_INSTALL_DIR/GeminiApprover.app"
+      - name: 检查DMG并在临时目录验证安装和升级
         run: bash tests/verify-package.sh "$RUNNER_TEMP"/gemini-approver/*.dmg

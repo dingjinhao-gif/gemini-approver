@@ -32,13 +32,21 @@ final class MenuBarPanel: NSPanel {
         hosting.view.wantsLayer = true
         hosting.view.layer?.cornerRadius = Self.cornerRadius
         hosting.view.layer?.masksToBounds = true
-        background.addSubview(hosting.view)
-        hosting.view.translatesAutoresizingMaskIntoConstraints = false
+        // 可见高度不足时，收缩滚动区而非压缩或截断退出按钮。
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.scrollerStyle = .overlay
+        scroll.autohidesScrollers = true
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.documentView = hosting.view
+        hosting.view.setFrameSize(hosting.view.fittingSize)
+        background.addSubview(scroll)
         NSLayoutConstraint.activate([
-            hosting.view.leadingAnchor.constraint(equalTo: background.leadingAnchor),
-            hosting.view.trailingAnchor.constraint(equalTo: background.trailingAnchor),
-            hosting.view.topAnchor.constraint(equalTo: background.topAnchor),
-            hosting.view.bottomAnchor.constraint(equalTo: background.bottomAnchor)
+            scroll.leadingAnchor.constraint(equalTo: background.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: background.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: background.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: background.bottomAnchor)
         ])
         contentViewController = content
         // The behind-window material and its shadow are composited separately from the view layer.
@@ -106,6 +114,7 @@ final class MenuBarPanel: NSPanel {
         guard let anchor else { return }
         hosting.view.layoutSubtreeIfNeeded()
         let size = hosting.view.fittingSize
+        hosting.view.setFrameSize(size)
         let frame = Self.frame(for: size, below: anchor.rect, in: anchor.screen.visibleFrame)
         let sizeChanged = self.frame.size != frame.size
         setFrame(frame, display: isVisible)
