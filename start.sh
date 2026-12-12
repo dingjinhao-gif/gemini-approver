@@ -136,11 +136,13 @@ case "${2-}" in
             exit 0
         fi
         rm -f "$pid_file" "$worker_file" "$ready_file"
-        if [[ ! -x ./gemini_v3 || gemini_v3.swift -nt ./gemini_v3 ||
-              app-src/ApproverCore.swift -nt ./gemini_v3 || app-src/ProcessLease.swift -nt ./gemini_v3 ||
-              app-src/WatcherSession.swift -nt ./gemini_v3 ]]; then
-            ./build.sh
-        fi
+        source scripts/swift-sources.sh
+        for source in build.sh scripts/swift-sources.sh "${cli_sources[@]}"; do
+            if [[ ! -x ./gemini_v3 || "$source" -nt ./gemini_v3 ]]; then
+                ./build.sh
+                break
+            fi
+        done
         if [[ -L "$log" || ( -e "$log" && ( ! -f "$log" || ! -O "$log" ) ) ]]; then
             echo "无法确认日志文件，已保留原路径 $log" >&2
             exit 1

@@ -124,7 +124,7 @@ final class BridgeWatcher: @unchecked Sendable {
 
         init(_ url: URL) throws {
             var info = stat()
-            guard lstat(url.path, &info) == 0 else { throw RelaySystemError("检查请求文件", errno) }
+            guard lstat(url.path, &info) == 0 else { throw RelaySystemError(L("无法检查请求文件"), errno) }
             self.init(info)
         }
 
@@ -182,8 +182,10 @@ final class BridgeWatcher: @unchecked Sendable {
                 let text = request.command.unicodeScalars
                 let excerpt = text.prefix(4096)
                 let hint = excerpt.endIndex == text.endIndex ? "" :
-                    "\n\n预览已截断。请查看完整请求文件后再决定是否执行。\n\(file.path)"
-                return "工作目录  \(request.directory)\n超时  \(seconds)秒\n\n命令原文\n\(String(excerpt))\(hint)"
+                    "\n\n" + L("预览已截断。请查看完整请求文件后再决定是否执行。") + "\n" + file.path
+                return L("工作目录  %@", request.directory) + "\n"
+                    + L("超时  %@秒", seconds) + "\n\n"
+                    + L("命令原文") + "\n" + String(excerpt) + hint
             }
             DispatchQueue.main.async { completion(result) }
         }
@@ -217,7 +219,7 @@ final class BridgeWatcher: @unchecked Sendable {
                 }
                 let alreadyLocked = self.lockFD >= 0
                 if !alreadyLocked, try !self.openRelay() {
-                    throw RelaySystemError("另一实例正在使用中继目录", EBUSY)
+                    throw RelaySystemError(L("另一实例正在使用中继目录"), EBUSY)
                 }
                 defer { if !alreadyLocked { self.releaseLock() } }
                 let count = try self.cleanup(before: .distantFuture)
@@ -327,7 +329,7 @@ final class BridgeWatcher: @unchecked Sendable {
             state.queuedIDs = try queueIDs()
             try readPendingCountWhenIdle()
             reportedFailures.removeValue(forKey: "scan")
-        } catch { warnOnce("scan", "无法读取收件箱：\(error.localizedDescription)") }
+        } catch { warnOnce("scan", L("无法读取收件箱：%@", error.localizedDescription)) }
         state.lastChecked = Date()
     }
 
@@ -352,16 +354,16 @@ final class BridgeWatcher: @unchecked Sendable {
             guard canClaim else { return }
             do {
                 guard try openRelay() else {
-                    warnOnce("lock", "另一实例正在使用命令中继，等待它停止接收并完成投递")
+                    warnOnce("lock", L("另一实例正在使用命令中继，等待它停止接收并完成投递"))
                     return
                 }
                 reportedFailures.removeValue(forKey: "startup")
                 reportedFailures.removeValue(forKey: "lock")
-                log(.info, "命令中继已启动")
+                log(.info, L("命令中继已启动"))
                 recoverInterruptedRequests()
             } catch {
                 reportedFailures.removeValue(forKey: "lock")
-                warnOnce("startup", "无法启动命令中继：\(error.localizedDescription)")
+                warnOnce("startup", L("无法启动命令中继：%@", error.localizedDescription))
                 return
             }
         }
@@ -376,7 +378,7 @@ final class BridgeWatcher: @unchecked Sendable {
                 reportedFailures.removeValue(forKey: "cleanup")
                 nextCleanup = Date().addingTimeInterval(86400)
             } catch {
-                warnOnce("cleanup", "无法维护历史记录：\(error.localizedDescription)")
+                warnOnce("cleanup", L("无法维护历史记录：%@", error.localizedDescription))
                 nextCleanup = Date().addingTimeInterval(60)
             }
         }
@@ -418,10 +420,10 @@ private extension BridgeWatcher {
         var info = stat()
         if lstat(directory.path, &info) != 0 {
             if errno == ENOENT { return false }
-            throw RelaySystemError("读取中继目录", errno)
+            throw RelaySystemError(L("无法读取中继目录"), errno)
         }
         guard (info.st_mode & S_IFMT) == S_IFDIR, info.st_uid == geteuid() else {
-            throw RelaySystemError("中继路径须为当前用户拥有的真实目录", EINVAL)
+            throw RelaySystemError(L("中继路径须为当前用户拥有的真实目录"), EINVAL)
         }
         return true
     }
@@ -432,12 +434,12 @@ private extension BridgeWatcher {
                                    attributes: [.posixPermissions: 0o700])
         }
         let fd = open(directory.path, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY)
-        guard fd >= 0 else { throw RelaySystemError("打开中继目录", errno) }
+        guard fd >= 0 else { throw RelaySystemError(L("无法打开中继目录"), errno) }
         defer { close(fd) }
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_uid == geteuid(),
               (info.st_mode & 0o777 == 0o700) || fchmod(fd, 0o700) == 0 else {
-            throw RelaySystemError("收紧中继目录权限", errno)
+            throw RelaySystemError(L("无法收紧中继目录权限"), errno)
         }
     }
 
@@ -445,12 +447,12 @@ private extension BridgeWatcher {
         try prepareDirectory(root)
         let lockPath = root.appendingPathComponent(".watcher.lock").path
         let descriptor = open(lockPath, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0o600)
-        guard descriptor >= 0 else { throw RelaySystemError("打开中继锁", errno) }
+        guard descriptor >= 0 else { throw RelaySystemError(L("无法打开中继锁"), errno) }
         defer { if lockFD != descriptor { close(descriptor) } }
         if flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
             let code = errno
             if code == EWOULDBLOCK { return false }
-            throw RelaySystemError("锁定中继目录", code)
+            throw RelaySystemError(L("无法锁定中继目录"), code)
         }
         for directory in [inbox, archive, rejected, skipped, used, inFlight, pending] {
             try prepareDirectory(directory)
@@ -469,15 +471,15 @@ private extension BridgeWatcher {
                     clearMarker(for: result)
                 } else {
                     let token = try? RelayRequest.fields(at: source.appendingPathComponent(file))["submission_id"] as? String
-                    let reason = "中继在请求完成前退出或结果缺失。请核对实际状态，再决定是否用新请求名重试。"
-                    log(.warning, "中继 [\(base)] 缺少结果，已标记为中断")
+                    let reason = L("中继在请求完成前退出或结果缺失。请核对实际状态，再决定是否用新请求名重试。")
+                    log(.warning, L("中继 [%@] 缺少结果，已标记为中断", Self.displayID(base)))
                     let failure = source == skipped ? RelayResult.skipped : .failure(reason, status: .interrupted)
                     stage(failure, id: base, token: token)
                 }
             }
             reportedFailures.removeValue(forKey: "recover")
         } catch {
-            warnOnce("recover", "无法核对中继请求：\(error.localizedDescription)")
+            warnOnce("recover", L("无法核对中继请求：%@", error.localizedDescription))
         }
     }
 
@@ -496,9 +498,9 @@ private extension BridgeWatcher {
                 let rejectedFile = rejected.appendingPathComponent(UUID().uuidString + Self.requestSuffix)
                 try fm.moveItem(at: source, to: rejectedFile)
                 let token = try? RelayRequest.fields(at: rejectedFile)["submission_id"] as? String
-                let reason = "请求名已使用，重复提交已拒绝。请使用新的请求名。"
+                let reason = L("请求名已使用，重复提交已拒绝。请使用新的请求名。")
                 stage(.failure(reason, status: .rejected), id: base, token: token)
-                log(.warning, "中继 [\(Self.displayID(base))] 拒绝重复请求")
+                log(.warning, L("中继 [%@] 拒绝重复请求", Self.displayID(base)))
             } else {
                 try writePrivate(Data(), to: inFlight.appendingPathComponent(file))
                 do {
@@ -511,7 +513,7 @@ private extension BridgeWatcher {
                 if skip || (reviewed != nil && (try? FileStamp(destination)) != reviewed) {
                     let token = try? RelayRequest.fields(at: destination)["submission_id"] as? String
                     stage(.skipped, id: base, token: token)
-                    log(.info, "中继 [\(Self.displayID(base))] 已跳过")
+                    log(.info, L("中继 [%@] 已跳过", Self.displayID(base)))
                 } else {
                     execute(destination, base: base)
                 }
@@ -520,14 +522,14 @@ private extension BridgeWatcher {
             return true
         } catch {
             if fm.fileExists(atPath: source.path) {
-                warnOnce("claim:" + file, "中继 [\(Self.displayID(base))] 无法归档请求：\(error.localizedDescription)")
+                warnOnce("claim:" + file, L("中继 [%@] 无法归档请求：%@", Self.displayID(base), error.localizedDescription))
             }
             return false
         }
     }
 
     private static func displayID(_ id: String) -> String {
-        RelayRequest.validID(id) ? id : "无效ID"
+        RelayRequest.validID(id) ? id : L("无效ID")
     }
 
     private func execute(_ file: URL, base: String) {
@@ -537,12 +539,12 @@ private extension BridgeWatcher {
             token = fields["submission_id"] as? String
             let request = try RelayRequest(fields: fields, id: base)
             guard canClaim else {
-                stage(.failure("停止接收，请求未启动。", status: .interrupted), id: base, token: token)
+                stage(.failure(L("停止接收，请求未启动。"), status: .interrupted), id: base, token: token)
                 return
             }
             let job = RelayJob(request)
             active[base] = job
-            log(.info, "中继执行 [\(base)]")
+            log(.info, L("中继执行 [%@]", base))
             workers.async {
                 let result = job.run()
                 self.queue.async {
@@ -550,14 +552,16 @@ private extension BridgeWatcher {
                     self.stage(result, id: base, token: request.submissionID)
                     self.deliverResults()
                     let delivered = self.isRegularFile(base + Self.resultSuffix, in: self.outbox)
-                    let detail = "\(result.status.label)，exit=\(result.exitCode)，\(result.duration)秒"
+                    let detail = L("%@，exit=%lld，%@秒", result.status.label,
+                                   Int64(result.exitCode), String(result.duration))
                     self.log(delivered && result.status == .success ? .info : .warning,
-                             "中继 [\(base)] \(detail)" + (delivered ? "" : "，结果待投递"))
+                             delivered ? L("中继 [%@] %@", base, detail)
+                                       : L("中继 [%@] %@，结果待投递", base, detail))
                     self.settle()
                 }
             }
         } catch {
-            log(.warning, "中继 [\(Self.displayID(base))] 请求无效")
+            log(.warning, L("中继 [%@] 请求无效", Self.displayID(base)))
             stage(.failure(error.localizedDescription, status: .invalid), id: base, token: token)
         }
     }
@@ -583,7 +587,7 @@ private extension BridgeWatcher {
             reportedFailures.removeValue(forKey: "marker:" + result)
             return true
         } catch {
-            warnOnce("marker:" + result, "中继暂时无法清除请求记录：\(error.localizedDescription)")
+            warnOnce("marker:" + result, L("中继暂时无法清除请求记录：%@", error.localizedDescription))
             return false
         }
     }
@@ -592,12 +596,12 @@ private extension BridgeWatcher {
     private func writePrivate(_ data: Data, to path: URL) throws {
         let tmp = path.deletingLastPathComponent().appendingPathComponent(".relay-" + UUID().uuidString)
         let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
-        guard fd >= 0 else { throw RelaySystemError("创建中继临时文件", errno) }
+        guard fd >= 0 else { throw RelaySystemError(L("无法创建中继临时文件"), errno) }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? fm.removeItem(at: tmp) }
         try handle.write(contentsOf: data)
         try handle.close()
-        guard rename(tmp.path, path.path) == 0 else { throw RelaySystemError("公布中继文件", errno) }
+        guard rename(tmp.path, path.path) == 0 else { throw RelaySystemError(L("无法公布中继文件"), errno) }
     }
 }
 
@@ -613,7 +617,7 @@ private extension BridgeWatcher {
             ? (response.submissionID.map { "." + $0 + Self.receiptSuffix } ?? Self.rejectSuffix)
             : Self.resultSuffix
         do { pendingInMemory[id + suffix] = try JSONEncoder().encode(response) }
-        catch { warnOnce("encode:" + id, "中继无法编码结果") }
+        catch { warnOnce("encode:" + id, L("中继无法编码结果")) }
     }
 
     private func deliverResults() {
@@ -623,7 +627,7 @@ private extension BridgeWatcher {
                 pendingInMemory.removeValue(forKey: file)
                 reportedFailures.removeValue(forKey: "stage:" + file)
             } catch {
-                warnOnce("stage:" + file, "中继暂存失败，会重试：\(error.localizedDescription)")
+                warnOnce("stage:" + file, L("中继暂存失败，会重试：%@", error.localizedDescription))
             }
         }
 
@@ -633,27 +637,27 @@ private extension BridgeWatcher {
             reportedFailures.removeValue(forKey: "pending")
         } catch {
             files = []
-            warnOnce("pending", "中继无法读取待投递结果，会重试：\(error.localizedDescription)")
+            warnOnce("pending", L("中继无法读取待投递结果，会重试：%@", error.localizedDescription))
         }
         state.pendingCount = files.count + pendingInMemory.count
         do {
             try prepareDirectory(outbox)
             reportedFailures.removeValue(forKey: "outbox")
         } catch {
-            warnOnce("outbox", "中继无法写入结果目录，会重试：\(error.localizedDescription)")
+            warnOnce("outbox", L("中继无法写入结果目录，会重试：%@", error.localizedDescription))
             return
         }
         for file in files.prefix(32) {
             let staged = pending.appendingPathComponent(file)
             do {
-                guard isRegularFile(file, in: pending) else { throw RelaySystemError("读取暂存文件", EINVAL) }
+                guard isRegularFile(file, in: pending) else { throw RelaySystemError(L("无法读取暂存文件"), EINVAL) }
                 try publish(Data(contentsOf: staged), as: file)
                 if clearMarker(for: file) {
                     try fm.removeItem(at: staged)
                     state.pendingCount -= 1
                 }
             } catch {
-                warnOnce("publish:" + file, "中继写入结果失败，会重试：\(error.localizedDescription)")
+                warnOnce("publish:" + file, L("中继写入结果失败，会重试：%@", error.localizedDescription))
             }
         }
         for (file, data) in pendingInMemory {
@@ -665,7 +669,7 @@ private extension BridgeWatcher {
                 }
                 reportedFailures.removeValue(forKey: "stage:" + file)
             } catch {
-                warnOnce("publish:" + file, "中继写入结果失败，会重试：\(error.localizedDescription)")
+                warnOnce("publish:" + file, L("中继写入结果失败，会重试：%@", error.localizedDescription))
             }
         }
     }
@@ -769,13 +773,14 @@ private struct RelaySystemError: LocalizedError {
     let operation: String
     let code: Int32
 
-    init(_ operation: String, _ code: Int32) {
-        self.operation = operation
+    // 在查找本地化消息之前保留系统调用返回的errno。
+    init(_ operation: @autoclosure () -> String, _ code: Int32) {
+        self.operation = operation()
         self.code = code
     }
 
     var errorDescription: String? {
-        "\(operation)失败：\(String(cString: strerror(code)))（\(code)）"
+        L("%@（%@，错误码%lld）", operation, String(cString: strerror(code)), Int64(code))
     }
 }
 
@@ -784,8 +789,8 @@ private enum RelayPreviewError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unlisted: return "无法预览该请求。请从本次检查的旧任务列表中选择有效ID。"
-        case .changed: return "请求已更改或移除，请重新检查收件箱。"
+        case .unlisted: return L("无法预览该请求。请从本次检查的旧任务列表中选择有效ID。")
+        case .changed: return L("请求已更改或移除，请重新检查收件箱。")
         }
     }
 }
@@ -810,40 +815,40 @@ private struct RelayRequest {
 
     static func fields(at file: URL, inspecting expected: BridgeWatcher.FileStamp? = nil) throws -> [String: Any] {
         let fd = open(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard fd >= 0 else { throw RelaySystemError("读取请求", errno) }
+        guard fd >= 0 else { throw RelaySystemError(L("无法读取请求"), errno) }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
         var info = stat()
         guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_uid == geteuid(),
               info.st_nlink == 1 else {
-            throw RelaySystemError("请求须为当前用户的普通文件", EINVAL)
+            throw RelaySystemError(L("请求须为当前用户的普通文件"), EINVAL)
         }
         if let expected {
             guard BridgeWatcher.FileStamp(info) == expected else { throw RelayPreviewError.changed }
-        } else if fchmod(fd, 0o600) != 0 { throw RelaySystemError("设置已归档请求权限", errno) }
+        } else if fchmod(fd, 0o600) != 0 { throw RelaySystemError(L("无法设置已归档请求权限"), errno) }
         guard info.st_size <= maxBytes, let data = try handle.read(upToCount: maxBytes + 1),
-              data.count <= maxBytes else { throw RelaySystemError("请求不能为空或超过1MiB", EINVAL) }
+              data.count <= maxBytes else { throw RelaySystemError(L("请求不能为空或超过1MiB"), EINVAL) }
         if let expected {
             guard fstat(fd, &info) == 0, BridgeWatcher.FileStamp(info) == expected else { throw RelayPreviewError.changed }
         }
         guard let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw RelaySystemError("请求应为JSON对象", EINVAL)
+            throw RelaySystemError(L("请求应为JSON对象"), EINVAL)
         }
         return fields
     }
 
     init(fields: [String: Any], id: String) throws {
-        guard Self.validID(id) else { throw RelaySystemError("ID应为1至120字节且不能含控制字符", EINVAL) }
+        guard Self.validID(id) else { throw RelaySystemError(L("ID应为1至120字节且不能含控制字符"), EINVAL) }
         guard let command = fields["cmd"] as? String,
               !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !command.utf8.contains(0) else {
-            throw RelaySystemError("cmd应为非空命令", EINVAL)
+            throw RelaySystemError(L("cmd应为非空命令"), EINVAL)
         }
         self.command = command
         if let value = fields["cwd"] {
             var isDirectory: ObjCBool = false
             guard let path = value as? String, path.hasPrefix("/"), !path.utf8.contains(0),
                   FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue else {
-                throw RelaySystemError("cwd应为已存在目录的绝对路径", EINVAL)
+                throw RelaySystemError(L("cwd应为已存在目录的绝对路径"), EINVAL)
             }
             directory = path
         } else {
@@ -852,7 +857,7 @@ private struct RelayRequest {
         if let value = fields["timeout"] {
             guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
                   number.doubleValue.isFinite, number.doubleValue > 0, number.doubleValue <= 3600 else {
-                throw RelaySystemError("timeout应为大于0且不超过3600的秒数", EINVAL)
+                throw RelaySystemError(L("timeout应为大于0且不超过3600的秒数"), EINVAL)
             }
             timeout = number.doubleValue
         } else {
@@ -860,7 +865,7 @@ private struct RelayRequest {
         }
         if let value = fields["submission_id"] {
             guard let token = value as? String, Self.validToken(token) else {
-                throw RelaySystemError("submission_id应为1至80个ASCII字母、数字、连字符或下划线", EINVAL)
+                throw RelaySystemError(L("submission_id应为1至80个ASCII字母、数字、连字符或下划线"), EINVAL)
             }
             submissionID = token
         } else {
@@ -875,13 +880,13 @@ private struct RelayResult: Encodable {
 
         var label: String {
             switch self {
-            case .success: return "成功"
-            case .failed: return "执行失败"
-            case .timedOut: return "超时"
-            case .interrupted: return "中断"
-            case .invalid: return "请求无效"
-            case .rejected: return "重复"
-            case .skipped: return "已跳过"
+            case .success: return L("成功")
+            case .failed: return L("执行失败")
+            case .timedOut: return L("超时")
+            case .interrupted: return L("已中断")
+            case .invalid: return L("请求无效")
+            case .rejected: return L("重复")
+            case .skipped: return L("已跳过")
             }
         }
     }
@@ -908,7 +913,7 @@ private struct RelayResult: Encodable {
         RelayResult(exitCode: -1, stdout: "", stderr: message, duration: 0, timedOut: false, status: status)
     }
 
-    static var skipped: RelayResult { .failure("开启中继时已跳过此请求，未执行。", status: .skipped) }
+    static var skipped: RelayResult { .failure(L("开启中继时已跳过此请求，未执行。"), status: .skipped) }
 }
 
 /// Cancellation is the only worker state shared with the scheduler.
@@ -934,7 +939,7 @@ private final class RelayJob: @unchecked Sendable {
     }
 
     func run() -> RelayResult {
-        if isCancelled { return .failure("已中断，请求未启动。", status: .interrupted) }
+        if isCancelled { return .failure(L("已中断，请求未启动。"), status: .interrupted) }
         do {
             let output = try RelayPipe()
             let errors = try RelayPipe()
@@ -950,34 +955,34 @@ private final class RelayJob: @unchecked Sendable {
 
     private func spawn(output: RelayPipe, errors: RelayPipe) throws -> pid_t {
         var attributes: posix_spawnattr_t?
-        try check(posix_spawnattr_init(&attributes), "初始化进程属性")
+        try check(posix_spawnattr_init(&attributes), L("无法初始化进程属性"))
         defer { posix_spawnattr_destroy(&attributes) }
-        try check(posix_spawnattr_setpgroup(&attributes, 0), "设置进程组")
+        try check(posix_spawnattr_setpgroup(&attributes, 0), L("无法设置进程组"))
         // GCD工作线程可能屏蔽SIGTERM，不能把这个屏蔽状态带进子进程。
         var mask = sigset_t()
         sigemptyset(&mask)
-        try check(posix_spawnattr_setsigmask(&attributes, &mask), "设置子进程信号掩码")
+        try check(posix_spawnattr_setsigmask(&attributes, &mask), L("无法设置子进程信号掩码"))
         var defaults = sigset_t()
         sigemptyset(&defaults)
         sigaddset(&defaults, SIGTERM)
-        try check(posix_spawnattr_setsigdefault(&attributes, &defaults), "设置子进程终止信号")
+        try check(posix_spawnattr_setsigdefault(&attributes, &defaults), L("无法设置子进程终止信号"))
         let flags = POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF
-        try check(posix_spawnattr_setflags(&attributes, Int16(flags)), "设置进程标志")
+        try check(posix_spawnattr_setflags(&attributes, Int16(flags)), L("无法设置进程标志"))
 
         var actions: posix_spawn_file_actions_t?
-        try check(posix_spawn_file_actions_init(&actions), "初始化进程文件操作")
+        try check(posix_spawn_file_actions_init(&actions), L("无法初始化进程文件操作"))
         defer { posix_spawn_file_actions_destroy(&actions) }
-        try check(posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0), "设置标准输入")
-        try check(posix_spawn_file_actions_adddup2(&actions, output.writer, STDOUT_FILENO), "设置标准输出")
-        try check(posix_spawn_file_actions_adddup2(&actions, errors.writer, STDERR_FILENO), "设置标准错误")
+        try check(posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0), L("无法设置标准输入"))
+        try check(posix_spawn_file_actions_adddup2(&actions, output.writer, STDOUT_FILENO), L("无法设置标准输出"))
+        try check(posix_spawn_file_actions_adddup2(&actions, errors.writer, STDERR_FILENO), L("无法设置标准错误"))
         #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
-            try check(posix_spawn_file_actions_addchdir(&actions, request.directory), "设置工作目录")
+            try check(posix_spawn_file_actions_addchdir(&actions, request.directory), L("无法设置工作目录"))
         } else {
-            try check(posix_spawn_file_actions_addchdir_np(&actions, request.directory), "设置工作目录")
+            try check(posix_spawn_file_actions_addchdir_np(&actions, request.directory), L("无法设置工作目录"))
         }
         #else
-        try check(posix_spawn_file_actions_addchdir_np(&actions, request.directory), "设置工作目录")
+        try check(posix_spawn_file_actions_addchdir_np(&actions, request.directory), L("无法设置工作目录"))
         #endif
 
         var environment = ProcessInfo.processInfo.environment
@@ -998,15 +1003,15 @@ private final class RelayJob: @unchecked Sendable {
         defer { for variable in variables { free(variable) } }
         guard !arguments.dropLast().contains(where: { $0 == nil }),
               !variables.dropLast().contains(where: { $0 == nil }) else {
-            throw RelaySystemError("准备命令环境", ENOMEM)
+            throw RelaySystemError(L("无法准备命令环境"), ENOMEM)
         }
         var pid: pid_t = 0
-        try check(posix_spawn(&pid, "/bin/bash", &actions, &attributes, &arguments, &variables), "启动命令")
+        try check(posix_spawn(&pid, "/bin/bash", &actions, &attributes, &arguments, &variables), L("无法启动命令"))
         return pid
     }
 
-    private func check(_ code: Int32, _ operation: String) throws {
-        if code != 0 { throw RelaySystemError(operation, code) }
+    private func check(_ code: Int32, _ operation: @autoclosure () -> String) throws {
+        if code != 0 { throw RelaySystemError(operation(), code) }
     }
 
     private enum Interruption {
@@ -1015,8 +1020,8 @@ private final class RelayJob: @unchecked Sendable {
         var message: String? {
             switch self {
             case .timeout: return nil
-            case .shutdown: return "已中断正在执行的请求。请核对命令实际状态。"
-            case .openPipes: return "命令已退出，但后台进程仍占用输出管道。中继已结束该进程组，返回已收集的输出。"
+            case .shutdown: return L("已中断正在执行的请求。请核对命令实际状态。")
+            case .openPipes: return L("命令已退出，但后台进程仍占用输出管道。中继已结束该进程组，返回已收集的输出。")
             }
         }
     }
@@ -1041,7 +1046,7 @@ private final class RelayJob: @unchecked Sendable {
                 if waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0 {
                     if info.si_pid != 0 { exitedAt = now }
                 } else if errno != EINTR {
-                    diagnostics.append(RelaySystemError("读取命令进程状态", errno).localizedDescription)
+                    diagnostics.append(RelaySystemError(L("无法读取命令进程状态"), errno).localizedDescription)
                     break
                 }
             }
@@ -1087,10 +1092,10 @@ private final class RelayJob: @unchecked Sendable {
                 let signal = Int(status & 0x7f)
                 exitCode = signal == 0 ? Int((status >> 8) & 0xff) : 128 + signal
             } else {
-                diagnostics.append(RelaySystemError("回收命令进程", errno).localizedDescription)
+                diagnostics.append(RelaySystemError(L("无法回收命令进程"), errno).localizedDescription)
             }
         } else if killAt != nil {
-            diagnostics.append("中继未能在清理期限内确认命令退出。")
+            diagnostics.append(L("中继未能在清理期限内确认命令退出。"))
             DispatchQueue.global(qos: .utility).async {
                 var status: Int32 = 0
                 while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
@@ -1107,7 +1112,7 @@ private final class RelayJob: @unchecked Sendable {
 
     private func signalGroup(_ pid: pid_t, _ signal: Int32, diagnostics: inout [String]) {
         if kill(-pid, signal) != 0 && errno != ESRCH {
-            diagnostics.append(RelaySystemError("终止命令进程组", errno).localizedDescription)
+            diagnostics.append(RelaySystemError(L("无法终止命令进程组"), errno).localizedDescription)
         }
     }
 }
@@ -1125,7 +1130,7 @@ private final class RelayPipe {
 
     init() throws {
         var descriptors: [Int32] = [-1, -1]
-        guard pipe(&descriptors) == 0 else { throw RelaySystemError("创建输出管道", errno) }
+        guard pipe(&descriptors) == 0 else { throw RelaySystemError(L("无法创建输出管道"), errno) }
 
         // Avoid colliding with the standard descriptors in the child file actions.
         var configured = false
@@ -1138,16 +1143,16 @@ private final class RelayPipe {
             let descriptor = descriptors[index]
             if descriptor <= STDERR_FILENO {
                 let replacement = fcntl(descriptor, F_DUPFD_CLOEXEC, STDERR_FILENO + 1)
-                guard replacement >= 0 else { throw RelaySystemError("设置输出管道", errno) }
+                guard replacement >= 0 else { throw RelaySystemError(L("无法设置输出管道"), errno) }
                 close(descriptor)
                 descriptors[index] = replacement
             } else if fcntl(descriptor, F_SETFD, FD_CLOEXEC) == -1 {
-                throw RelaySystemError("设置输出管道", errno)
+                throw RelaySystemError(L("无法设置输出管道"), errno)
             }
         }
         let flags = fcntl(descriptors[0], F_GETFL)
         guard flags != -1, fcntl(descriptors[0], F_SETFL, flags | O_NONBLOCK) != -1 else {
-            throw RelaySystemError("设置管道的非阻塞读取", errno)
+            throw RelaySystemError(L("无法设置管道的非阻塞读取"), errno)
         }
         reader = descriptors[0]
         writer = descriptors[1]
@@ -1190,7 +1195,7 @@ private final class RelayPipe {
             if code == EINTR { continue }
             if code == EAGAIN || code == EWOULDBLOCK { break }
             closeReader()
-            return RelaySystemError("读取命令输出", code).localizedDescription
+            return RelaySystemError(L("无法读取命令输出"), code).localizedDescription
         }
         return nil
     }
@@ -1224,7 +1229,7 @@ private final class RelayPipe {
         let text = expanded
             ? String(decoding: decoded.utf8.suffix(Self.limit).drop(while: isContinuation), as: UTF8.self)
             : decoded
-        return truncated || expanded ? text + "\n[\(label) 截断到末尾64KB]" : text
+        return truncated || expanded ? text + "\n" + L("[%@已截断，仅保留末尾64KiB]", label) : text
     }
 
     private func isContinuation(_ byte: UInt8) -> Bool { byte & 0xc0 == 0x80 }

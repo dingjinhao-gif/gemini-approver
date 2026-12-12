@@ -105,13 +105,18 @@ private struct RelayFixture {
 @main
 struct RelayTests {
     static func main() async throws {
+        try await readOnlyPreview()
+        try localizedOutcomes()
+        if CommandLine.arguments.dropFirst().first == "--localization-only" {
+            print("Relay localization tests passed")
+            return
+        }
         try outputAndSpawn()
         try timeoutAndPipes()
         try await pauseAndResume()
         try await queueAndShutdown()
         try duplicateAndRecovery()
         try invalidRequests()
-        try await readOnlyPreview()
         try selectiveInterruption()
         try await backlogAndReceipts()
         try await statesAndCancellation()
@@ -264,10 +269,39 @@ struct RelayTests {
                        "Invalid field started a command: \(index)")
         }
         try Data(repeating: 32, count: 1_048_577).write(to: relay.file("inbox/large.request.json"), options: .atomic)
-        try expect(try relay.result("large").stderr.contains("1MiB"), "Request size limit missing")
+        try expect(try relay.result("large").stderr.contains("MiB"), "Request size limit missing")
         try relay.submit("bad-directory", "printf ignored", directory: relay.file("missing"), token: "invalid1")
         let invalidReceipt = try relay.result("bad-directory.invalid1", suffix: ".receipt.json")
         try expect(invalidReceipt.status == "invalid" && invalidReceipt.stderr.contains("cwd"), "Missing invalid receipt")
+    }
+
+    private static func localizedOutcomes() throws {
+        #if LOCALIZATION_TESTING
+        if let language = ProcessInfo.processInfo.environment["GEMINI_TEST_LANGUAGE"] {
+            try expect(AppLanguage.isEnglish == (language == "en"), "Requested relay language was not loaded")
+        }
+        #endif
+        let relay = try RelayFixture()
+        defer { relay.cleanup() }
+        let capture = LogCapture()
+        relay.watcher.setLogger { _, text in capture.record(text) }
+        relay.watcher.start()
+        let id = "核对-%@"
+        try relay.submit(id, "printf '%s' '验证_%@_OK'", token: "attempt-1")
+        let result = try relay.result(id + ".attempt-1", suffix: ".receipt.json")
+        try expect(result.status == "success" && result.request_id == id && result.submission_id == "attempt-1"
+                   && result.stdout == "验证_%@_OK", "Localization changed user data or the receipt")
+        try expect(capture.contains(AppLanguage.isEnglish ? "Relay [核对-%@] Running." : "中继执行 [核对-%@]"),
+                   "Missing localized execution message")
+        try relay.submit("invalid-dir", "pwd", directory: relay.file("does-not-exist"))
+        let invalid = try relay.result("invalid-dir")
+        try expect(invalid.status == "invalid" && invalid.stderr.contains(AppLanguage.isEnglish
+                   ? "cwd must be the absolute path" : "cwd应为已存在目录的绝对路径"),
+                   "Missing localized request validation error")
+        try relay.submit(id, "pwd", token: "attempt-2")
+        let rejection = try relay.result(id + ".attempt-2", suffix: ".receipt.json")
+        try expect(rejection.status == "rejected" && rejection.stderr.contains(AppLanguage.isEnglish
+                   ? "duplicate request ID" : "重复提交已拒绝"), "Missing localized duplicate receipt")
     }
 
     private static func readOnlyPreview() async throws {
@@ -284,10 +318,10 @@ struct RelayTests {
         try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
         _ = try await inspect(relay.watcher)
         let body = try await preview(relay.watcher, "selected").get()
-        try expect(body.contains(command) && body.contains(relay.root.path) && body.contains("12.5秒"),
+        try expect(body.contains(command) && body.contains(relay.root.path) && body.contains(AppLanguage.isEnglish ? "Timeout  12.5 s" : "超时  12.5秒"),
                    "预览没有保留命令、目录和超时")
         let longBody = try await preview(relay.watcher, "big").get()
-        try expect(longBody.contains("截断") && longBody.contains("big.request.json") && !longBody.contains("hidden-end"),
+        try expect(longBody.contains(AppLanguage.isEnglish ? "Preview truncated" : "截断") && longBody.contains("big.request.json") && !longBody.contains("hidden-end"),
                    "长预览没有明确提示查看原文件")
         let mode = try fm.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
         try expect(mode == 0o644 && !relay.exists("ran-preview") && !relay.exists("done")

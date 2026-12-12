@@ -17,14 +17,18 @@
 
 ## 可选的原生窗口检查
 
-在已有辅助功能权限的终端中运行。测试只向自己创建的子进程窗口发送点击，界面会短暂显示。检查预览零点击、连续三轮只点一次。无需给CI授权。
+在已有辅助功能权限的终端中运行。测试只向自己创建的子进程窗口发送点击，界面会短暂显示。每个界面语言分别使用中文和英文按钮，检查预览零点击、连续三轮只点一次。无需给CI授权。
 
 ```bash
 (
   set -eu
+  source scripts/swift-sources.sh
   work=$(mktemp -d)
-  swiftc -parse-as-library app-src/ApproverCore.swift tests/AXWindowTests.swift -o "$work/ax-window"
-  "$work/ax-window"
+  trap 'rm -f "$work/ax-window" && rmdir "$work"' EXIT
+  swiftc -parse-as-library -D LOCALIZATION_TESTING "${approval_sources[@]}" tests/AXWindowTests.swift -o "$work/ax-window"
+  for language in en zh-Hans; do
+    GEMINI_TEST_LANGUAGE="$language" "$work/ax-window"
+  done
 )
 ```
 
@@ -34,4 +38,4 @@ The UI shares one AppState. Both GUI and CLI acquire an exclusive approval lease
 
 The optional file relay runs independently. A request moves through intake, ID tracking, execution, archival and delivery. Check the [protocol](../BRIDGE.en.md) and [temporary example](../examples/README.en.md) before changing this flow.
 
-The command above needs an already authorized terminal. It opens only test windows. It never targets Gemini. See [compatibility notes](compatibility.md) for the limits of these checks.
+The command above needs an already authorized terminal. It opens only test windows and checks four combinations of app and button languages. It never targets Gemini. See [compatibility notes](compatibility.md) for the limits of these checks.

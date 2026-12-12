@@ -15,11 +15,11 @@ final class ProcessLease: Sendable {
         var errorDescription: String? {
             switch self {
             case .busy(.approval):
-                return "另一实例正在自动审批，请先暂停图形版或停止命令行版。"
+                return L("另一实例正在自动审批，请先暂停图形版或停止命令行版。")
             case .busy(.desktop):
-                return "桌面正在执行其他自动化操作，请稍后重试。"
+                return L("桌面正在执行其他自动化操作，请稍后重试。")
             case .unavailable(let code):
-                return "无法锁定自动化操作：" + String(cString: strerror(code))
+                return L("无法锁定自动化操作：%@", String(cString: strerror(code)))
             }
         }
     }

@@ -2,6 +2,7 @@
 set -euo pipefail
 cd -P "$(dirname "$0")/.."
 
+source scripts/swift-sources.sh
 test_dir=$(mktemp -d "${TMPDIR:-/tmp}/gemini-app-tests.XXXXXX")
 trap 'rm -rf -- "$test_dir"' EXIT
 
@@ -11,6 +12,8 @@ if swiftc --version 2>&1 | grep -Eq 'Swift version ([6-9]|[1-9][0-9]+)\.'; then
     flags+=(-swift-version 6)
 fi
 swiftc "${flags[@]}" \
-    app-src/{ApproverCore,ProcessLease,BridgeWatcher,FileLog,AppState,MenuBarPanel,MainWindowPlacement,GeminiApprover}.swift \
+    "${app_sources[@]}" \
     tests/AppStateTests.swift -o "$test_dir/app-tests"
-"$test_dir/app-tests"
+for language in en zh-Hans; do
+    GEMINI_TEST_LANGUAGE="$language" "$test_dir/app-tests"
+done

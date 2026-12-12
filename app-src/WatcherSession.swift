@@ -13,8 +13,8 @@ final class WatcherSession {
 
         var errorDescription: String? {
             switch self {
-            case .usage: return "用法：./gemini_v3 [--background]"
-            case .disconnected: return "监督进程已经退出，停止审批。"
+            case .usage: return L("用法：./gemini_v3 [--background]")
+            case .disconnected: return L("监督进程已经退出，停止审批。")
             }
         }
     }

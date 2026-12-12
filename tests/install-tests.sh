@@ -31,8 +31,21 @@ unlink "$test_dir/$target"
 
 install_copy
 plist="$test_dir/$target/Contents/Info.plist"
-plutil -replace CFBundleShortVersionString -string 1.6.1 "$plist"
-codesign --force --sign - "$test_dir/$target"
+if (( $# == 2 )); then
+    prior=$(plutil -extract CFBundleShortVersionString raw "$2/Contents/Info.plist")
+    current=$(plutil -extract CFBundleShortVersionString raw "$plist")
+    python3 -B - "$prior" "$current" <<'CHECK'
+import sys
+if tuple(map(int,sys.argv[1].split("."))) >= tuple(map(int,sys.argv[2].split("."))):
+    sys.exit("Expected an older GeminiApprover DMG")
+CHECK
+    mv "$test_dir/$target" "$test_dir/first-install.app"
+    bash "$repo/install-app.sh" "$2" "$test_dir/测试目录"
+    cmp "$plist" "$2/Contents/Info.plist"
+else
+    plutil -replace CFBundleShortVersionString -string 1.6.1 "$plist"
+    codesign --force --sign - "$test_dir/$target"
+fi
 install_copy
 cmp "$plist" "$app/Contents/Info.plist"
 codesign --verify --deep --strict "$test_dir/$target"

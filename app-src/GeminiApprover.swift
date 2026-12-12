@@ -57,14 +57,14 @@ struct ContentView: View {
                 Text("GeminiApprover").font(.system(size: 19, weight: .bold, design: .rounded))
                 Spacer()
                 Button { state.stopAll() } label: {
-                    Label("全部停止", systemImage: "stop.circle")
+                    Label(L("全部停止"), systemImage: "stop.circle")
                 }
                 .disabled(!state.hasActivity || state.closing)
                 .keyboardShortcut(".", modifiers: [.command, .shift])
-                .help("暂停审批并停止接收新命令。有运行中的任务时可选择中断。")
+                .help(L("暂停审批并停止接收新命令。有运行中的任务时可选择中断。"))
                 Button { state.sheet = .preferences } label: {
-                    Label("设置", systemImage: "gearshape").labelStyle(.iconOnly)
-                }.help("设置")
+                    Label(L("设置"), systemImage: "gearshape").labelStyle(.iconOnly)
+                }.help(L("设置"))
             }
             ApprovalCard(state: state)
             RelayCard(state: state)
@@ -87,10 +87,10 @@ private struct ApprovalCard: View {
     @ObservedObject var state: AppState
     private var hint: String {
         switch state.phase {
-        case .waitingForWindow where state.lastScan != nil: return "请在Gemini中打开一个对话，监视将自动继续。"
-        case .waitingForApp: return "Gemini启动后会自动继续。"
+        case .waitingForWindow where state.lastScan != nil: return L("请在Gemini中打开一个对话，监视将自动继续。")
+        case .waitingForApp: return L("Gemini启动后会自动继续。")
         case .monitoring:
-            return state.autoSwitchBackground ? "当前对话和后台对话 · 输入时暂缓切换" : "检测到当前对话中的“允许”时自动点击。"
+            return state.autoSwitchBackground ? L("当前对话和后台对话 · 输入时暂缓切换") : L("检测到当前对话中的“允许”时自动点击。")
         default: return state.approvalDetail
         }
     }
@@ -99,15 +99,15 @@ private struct ApprovalCard: View {
         VStack(alignment: .leading, spacing: 17) {
             HStack(spacing: 7) {
                 Image(systemName: "cursorarrow.click").accessibilityHidden(true)
-                Text("自动审批").fontWeight(.semibold)
+                Text(L("自动审批")).fontWeight(.semibold)
                 Text(state.scope).font(.system(size: 11, weight: .medium))
                     .padding(.horizontal, 8).padding(.vertical, 4).background(.white.opacity(0.16), in: Capsule())
                 Spacer()
-                Text("本次点击").foregroundColor(.white.opacity(0.85))
+                Text(L("本次点击")).foregroundColor(.white.opacity(0.85)).minimumScaleFactor(0.8)
                 Text("\(state.clickCount)").monospacedDigit().font(.system(size: 17, weight: .bold, design: .rounded))
                 if state.clickCount > 0 {
-                    Button { state.clickCount = 0 } label: { Label("重置点击次数", systemImage: "arrow.counterclockwise").labelStyle(.iconOnly) }
-                        .buttonStyle(.plain).help("重置点击次数")
+                    Button { state.clickCount = 0 } label: { Label(L("重置点击次数"), systemImage: "arrow.counterclockwise").labelStyle(.iconOnly) }
+                        .buttonStyle(.plain).help(L("重置点击次数"))
                 }
             }.font(.system(size: 13))
             HStack(spacing: 14) {
@@ -116,7 +116,8 @@ private struct ApprovalCard: View {
                         Circle().fill(state.running || !state.trusted || state.phase == .limited ? state.phaseColor : .white.opacity(0.8))
                             .frame(width: 9, height: 9).padding(4).background(.white.opacity(0.13), in: Circle())
                             .accessibilityHidden(true)
-                        Text(state.approvalTitle).font(.system(size: 25, weight: .bold))
+                        Text(state.approvalTitle).font(.system(size: AppLanguage.isEnglish ? 22 : 25, weight: .bold))
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     Text(hint).font(.system(size: 13)).foregroundColor(.white.opacity(0.88))
                         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
@@ -124,35 +125,35 @@ private struct ApprovalCard: View {
                 Spacer(minLength: 0)
                 Button(action: state.toggleApproval) {
                     Label(state.actionTitle, systemImage: state.actionSymbol)
-                }.buttonStyle(ActionStyle(hero: true)).fixedSize().disabled(state.closing)
+                }.buttonStyle(ActionStyle(hero: true)).fixedSize().disabled(state.closing || state.pausing)
             }
             Divider().overlay(.white.opacity(0.16))
             HStack(spacing: 12) {
                 if state.trusted {
                     if state.running {
                         if let date = state.lastScan {
-                            Label("检查于\(date.formatted(date: .omitted, time: .standard))", systemImage: "clock")
+                            Label(L("检查于%@", date.formatted(date: .omitted, time: .standard)), systemImage: "clock")
                                 .monospacedDigit()
-                        } else { Text("正在连接…") }
-                        if state.powerOn { Label("屏幕保持唤醒", systemImage: "sun.max") }
-                        if state.powerFailed { Text("保持唤醒失败") }
+                        } else { Text(L("正在连接…")) }
+                        if state.powerOn { Label(L("屏幕保持唤醒"), systemImage: "sun.max") }
+                        if state.powerFailed { Text(L("保持唤醒失败")) }
                     } else {
                         Button { state.previewOnly.toggle() } label: {
-                            Label(state.previewOnly ? "切换为自动审批" : "只预览匹配结果", systemImage: state.previewOnly ? "cursorarrow.click" : "eye")
+                            Label(state.previewOnly ? L("切换为自动审批") : L("只预览匹配结果"), systemImage: state.previewOnly ? "cursorarrow.click" : "eye")
                         }
                     }
                 } else {
-                    Button(action: state.refreshPermission) { Label("重新检查", systemImage: "arrow.clockwise") }
+                    Button(action: state.refreshPermission) { Label(L("重新检查"), systemImage: "arrow.clockwise") }
                 }
                 Spacer()
                 if state.phase == .waitingForApp || state.phase == .waitingForWindow {
-                    Button("打开Gemini") {
+                    Button(L("打开Gemini")) {
                         if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.GeminiMacOS") {
                             NSWorkspace.shared.open(url)
-                        } else { state.showNotice("未找到Gemini.app") }
+                        } else { state.showNotice(L("未找到Gemini.app")) }
                     }
                 } else {
-                    Button { state.sheet = .preferences } label: { Label("审批设置", systemImage: "slider.horizontal.3") }
+                    Button { state.sheet = .preferences } label: { Label(L("审批设置"), systemImage: "slider.horizontal.3") }
                 }
             }.font(.system(size: 12, weight: .medium)).buttonStyle(.plain).frame(minHeight: 17)
         }
@@ -187,30 +188,30 @@ private struct RelayCard: View {
                     .background(Color.indigo.opacity(0.11), in: RoundedRectangle(cornerRadius: 11)).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 10) {
-                        Text("本机命令中继").font(.system(size: 15, weight: .semibold))
+                        Text(L("本机命令中继")).font(.system(size: 15, weight: .semibold))
                         StatusLine(text: state.relayTitle, color: state.relayColor)
                     }
                     Text(state.relay.error ?? (state.relayRequested || !state.relay.runningIDs.isEmpty ||
                          state.pendingReview != nil || !state.relay.queuedIDs.isEmpty || state.relay.pendingCount > 0
-                         ? state.taskSummary : "允许通过本地文件提交命令，独立于自动审批。"))
+                         ? state.taskSummary : L("允许通过本地文件提交命令，独立于自动审批。")))
                         .font(.system(size: 12)).foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 2)
-                Button(state.relayRequested ? "停止接收" : state.pendingReview == nil ? "开启中继…" : "检查队列…") {
+                Button(state.relayRequested ? L("停止接收") : state.pendingReview == nil ? L("开启中继…") : L("检查队列…")) {
                     if state.relayRequested { state.stopRelay() } else { state.inspect() }
-                }.fixedSize().disabled(state.closing || state.inspecting)
+                }.fixedSize().disabled(state.closing || !state.canToggleRelay)
             }
             HStack(spacing: 18) {
                 Button { state.bridge.refresh(); state.sheet = .tasks } label: {
-                    Label("查看任务", systemImage: "list.bullet.rectangle")
+                    Label(L("查看任务"), systemImage: "list.bullet.rectangle")
                 }
-                Button { state.sheet = .guide } label: { Label("查看协议", systemImage: "doc.text") }
+                Button { state.sheet = .guide } label: { Label(L("查看协议"), systemImage: "doc.text") }
                 Spacer()
                 if !state.relay.runningIDs.isEmpty && !state.relayRequested {
-                    Button("中断任务…") { state.sheet = .tasks }.foregroundColor(.red)
+                    Button(L("中断任务…")) { state.sheet = .tasks }.foregroundColor(.red)
                 } else {
-                    Button(action: state.copyGuide) { Label("复制协议", systemImage: "doc.on.doc") }
+                    Button(action: state.copyGuide) { Label(L("复制协议"), systemImage: "doc.on.doc") }
                 }
             }.font(.system(size: 12, weight: .medium)).buttonStyle(.plain).foregroundColor(.primary.opacity(0.78))
         }.padding(18).surface()
@@ -220,12 +221,12 @@ private struct RelayCard: View {
 private extension LogKind {
     var caption: String {
         switch self {
-        case .foreground: return "当前"
-        case .background: return "后台"
-        case .bridge: return "中继"
-        case .preview: return "预览"
-        case .system: return "系统"
-        case .warning: return "警告"
+        case .foreground: return L("当前")
+        case .background: return L("后台")
+        case .bridge: return L("中继")
+        case .preview: return L("预览")
+        case .system: return L("系统")
+        case .warning: return L("警告")
         }
     }
     var color: Color {
@@ -242,36 +243,55 @@ private extension LogKind {
 @MainActor
 private struct ActivityView: View {
     @ObservedObject var state: AppState
-    @State private var filter = "全部"
-    private var entries: [LogEntry] {
-        state.logEntries.filter { entry in
-            filter == "全部" || entry.kind.caption == filter ||
-            (filter == "审批" && [.foreground, .background, .preview].contains(entry.kind))
+    enum Filter: CaseIterable {
+        case all, approvals, relay, warnings
+
+        var title: String {
+            switch self {
+            case .all: return L("全部")
+            case .approvals: return L("审批")
+            case .relay: return L("中继")
+            case .warnings: return L("警告")
+            }
+        }
+
+        func matches(_ kind: LogKind) -> Bool {
+            switch self {
+            case .all: return true
+            case .approvals: return [.foreground, .background, .preview].contains(kind)
+            case .relay: return kind == .bridge
+            case .warnings: return kind == .warning
+            }
         }
     }
+
+    @State private var filter = Filter.all
+    private var entries: [LogEntry] { state.logEntries.filter { filter.matches($0.kind) } }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Text("最近活动").font(.system(size: 15, weight: .semibold))
+                Text(L("最近活动")).font(.system(size: 15, weight: .semibold))
+                    .lineLimit(1).minimumScaleFactor(0.75)
                 Spacer()
-                Picker("筛选活动", selection: $filter) {
-                    ForEach(["全部", "审批", "中继", "警告"], id: \.self) { Text($0) }
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 212).controlSize(.small)
+                Picker(L("筛选活动"), selection: $filter) {
+                    ForEach(Filter.allCases, id: \.self) { Text($0.title).tag($0) }
+                }.labelsHidden().pickerStyle(.segmented).controlSize(.small).fixedSize()
                 Menu {
-                    Button("打开日志文件", action: state.openLog)
-                    Button("清空列表（保留文件）", action: state.clearList).disabled(state.logEntries.isEmpty)
+                    Button(L("打开日志文件"), action: state.openLog)
+                    Button(L("清空列表（保留文件）"), action: state.clearList).disabled(state.logEntries.isEmpty)
                 } label: {
-                    Label("日志操作", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
-                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("日志操作")
+                    Label(L("日志操作"), systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help(L("日志操作"))
             }.padding(.horizontal, 18).padding(.vertical, 14)
             Divider()
             if entries.isEmpty {
                 VStack(spacing: 7) {
                     Image(systemName: "waveform.path.ecg").font(.system(size: 25)).foregroundColor(.indigo).accessibilityHidden(true)
-                    Text(filter == "全部" ? "暂无活动" : "暂无\(filter)记录").font(.system(size: 14, weight: .medium))
-                    Text("这里显示本次运行的最近200条记录，清空列表会保留日志文件。")
+                    Text(filter == .all ? L("暂无活动") : L("暂无匹配记录")).font(.system(size: 14, weight: .medium))
+                    Text(L("这里显示本次运行的最近200条记录，清空列表会保留日志文件。"))
                         .font(.system(size: 12)).foregroundColor(.secondary).multilineTextAlignment(.center)
+                        .lineLimit(2).minimumScaleFactor(0.85)
                 }.padding(14).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
@@ -308,10 +328,10 @@ struct DetailsSheet: View {
 
     private var title: String {
         switch page {
-        case .preferences: return "设置"
-        case .startBridge: return "开启本机命令中继"
-        case .tasks: return "中继任务"
-        case .guide: return "命令中继协议"
+        case .preferences: return L("设置")
+        case .startBridge: return L("开启本机命令中继")
+        case .tasks: return L("中继任务")
+        case .guide: return L("命令中继协议")
         }
     }
 
@@ -327,7 +347,7 @@ struct DetailsSheet: View {
                 Spacer()
                 if page == .preferences { Text(appVersionString()).foregroundColor(.secondary) }
                 if page == .tasks {
-                    Button { state.bridge.refresh() } label: { Label("刷新", systemImage: "arrow.clockwise") }
+                    Button { state.bridge.refresh() } label: { Label(L("刷新"), systemImage: "arrow.clockwise") }
                 }
             }
             Divider()
@@ -346,15 +366,15 @@ struct DetailsSheet: View {
             HStack {
                 if let notice = state.notice { Text(notice).font(.caption).foregroundColor(.secondary) }
                 Spacer()
-                Button(page == .startBridge ? "取消" :
-                       page == .tasks && !state.relayRequested && !state.relay.runningIDs.isEmpty ? "等待完成" : "完成",
+                Button(page == .startBridge ? L("取消") :
+                       page == .tasks && !state.relayRequested && !state.relay.runningIDs.isEmpty ? L("等待完成") : L("完成"),
                        action: close).keyboardShortcut(.cancelAction)
                 if page == .startBridge {
-                    Button(selectedIDs.isEmpty ? "只接收新命令" : "开启并处理所选\(selectedIDs.count)项") {
+                    Button(selectedIDs.isEmpty ? L("只接收新命令") : L("开启并处理所选%lld项", Int64(selectedIDs.count))) {
                         state.enableRelay(including: selectedIDs, onLaunch: automatic)
                     }.buttonStyle(ActionStyle()).disabled(state.pendingReview == nil || state.closing)
                 } else if page == .guide {
-                    Button("复制协议", action: state.copyGuide).buttonStyle(ActionStyle()).disabled(state.guide == nil)
+                    Button(L("复制协议"), action: state.copyGuide).buttonStyle(ActionStyle()).disabled(state.guide == nil)
                 }
             }
         }
@@ -367,7 +387,7 @@ struct DetailsSheet: View {
     }
 
     private var protocolPreview: some View {
-        let parts = (state.guide ?? "安装包缺少BRIDGE.md，请检查安装来源。").components(separatedBy: "\n\n")
+        let parts = (state.guide ?? L("安装包缺少BRIDGE.md，请检查安装来源。")).components(separatedBy: "\n\n")
         return ForEach(parts.indices, id: \.self) { i in
             let block = parts[i]
             if block.hasPrefix("## ") || block.hasPrefix("# ") {
@@ -395,58 +415,58 @@ struct DetailsSheet: View {
     }
 
     @ViewBuilder private var preferences: some View {
-        Text("自动审批").font(.headline)
-        option("仅预览匹配结果", state.running ? "请先暂停，再更改审批模式。" : "检查当前窗口，不会点击或切换对话。", $state.previewOnly)
+        Text(L("自动审批")).font(.headline)
+        option(L("仅预览匹配结果"), state.running ? L("请先暂停，再更改审批模式。") : L("检查当前窗口，不会点击或切换对话。"), $state.previewOnly)
             .disabled(state.running)
-        option("自动切换后台对话", "会短暂离开当前对话。检测到你正在操作Gemini时暂缓切换。", $state.autoSwitchBackground)
+        option(L("自动切换后台对话"), L("会短暂离开当前对话。检测到你正在操作Gemini时暂缓切换。"), $state.autoSwitchBackground)
             .disabled(state.previewOnly)
-        option("监视时保持屏幕唤醒", "暂停或退出后恢复系统休眠，手动锁屏仍然生效。", $state.preventDisplaySleep)
+        option(L("监视时保持屏幕唤醒"), L("暂停或退出后恢复系统休眠，手动锁屏仍然生效。"), $state.preventDisplaySleep)
         Divider()
-        Text("应用与数据").font(.headline)
-        option("在Dock中显示图标", "隐藏后可从菜单栏重新打开主窗口。", $state.showInDock)
-        option("随App启动接收命令", state.relayRequested ? "如有积压，先等你确认。停止接收时会关闭此选项。" : "需在开启中继时单独选择。", Binding(
+        Text(L("应用与数据")).font(.headline)
+        option(L("在Dock中显示图标"), L("隐藏后可从菜单栏重新打开主窗口。"), $state.showInDock)
+        option(L("随App启动接收命令"), state.relayRequested ? L("如有积压，先等你确认。停止接收时会关闭此选项。") : L("需在开启中继时单独选择。"), Binding(
             get: { state.startAtLaunch }, set: { state.setLaunchPreference($0) }
         )).disabled(!state.relayRequested && !state.startAtLaunch)
-        Picker("本地历史保留期限", selection: $state.retentionDays) {
-            Text("7天").tag(7)
-            Text("30天").tag(30)
-            Text("90天").tag(90)
-            Text("永久").tag(0)
+        Picker(L("本地历史保留期限"), selection: $state.retentionDays) {
+            Text(L("7天")).tag(7)
+            Text(L("30天")).tag(30)
+            Text(L("90天")).tag(90)
+            Text(L("永久")).tag(0)
         }.fixedSize()
         HStack {
-            Text(state.relay.historyBytes == 0 ? "暂无中继历史" :
-                 "中继历史占用\(ByteCountFormatter.string(fromByteCount: state.relay.historyBytes, countStyle: .file))")
+            Text(state.relay.historyBytes == 0 ? L("暂无中继历史") :
+                 L("中继历史占用%@", ByteCountFormatter.string(fromByteCount: state.relay.historyBytes, countStyle: .file)))
                 .font(.caption).foregroundColor(.secondary)
             Spacer()
-            Button("清理本地历史…") { confirmClear = true }
-                .alert("清理日志与已完成的请求和结果？", isPresented: $confirmClear) {
-                    Button("取消", role: .cancel) {}
-                    Button("清理", role: .destructive, action: state.clearHistory)
-                } message: { Text("此操作无法撤销。保留去重记录、排队、运行中和待投递的任务。") }
+            Button(L("清理本地历史…")) { confirmClear = true }
+                .alert(L("清理日志与已完成的请求和结果？"), isPresented: $confirmClear) {
+                    Button(L("取消"), role: .cancel) {}
+                    Button(L("清理"), role: .destructive, action: state.clearHistory)
+                } message: { Text(L("此操作无法撤销。保留去重记录、排队、运行中和待投递的任务。")) }
         }
         if let m = state.metrics {
-            DisclosureGroup("本次运行的检查统计") {
+            DisclosureGroup(L("本次运行的检查统计")) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("上次检查用时\(m.lastCycleMilliseconds)毫秒，包含等待窗口更新的时间。")
-                    Text("查看后台对话\(m.backgroundVisits)次，其中\(m.noMatchVisits)次没有找到审批按钮。")
-                    Text("因检测到用户操作，暂缓后台切换\(m.inputDeferrals)轮。")
+                    Text(L("上次检查用时%lld毫秒，包含等待窗口更新的时间。", Int64(m.lastCycleMilliseconds)))
+                    Text(L("查看后台对话%lld次，其中%lld次没有找到审批按钮。", Int64(m.backgroundVisits), Int64(m.noMatchVisits)))
+                    Text(L("因检测到用户操作，暂缓后台切换%lld轮。", Int64(m.inputDeferrals)))
                 }.font(.callout).foregroundColor(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
 
     @ViewBuilder private var activation: some View {
-        Label("命令会以你的macOS账户运行", systemImage: "exclamationmark.shield.fill").font(.headline)
-        Text("能写入收件箱的程序都可以提交命令，包括修改文件和访问网络。启用前请确认写入来源可信。暂停自动审批不会关闭中继。")
+        Label(L("命令会以你的macOS账户运行"), systemImage: "exclamationmark.shield.fill").font(.headline)
+        Text(L("能写入收件箱的程序都可以提交命令，包括修改文件和访问网络。启用前请确认写入来源可信。暂停自动审批不会关闭中继。"))
             .fixedSize(horizontal: false, vertical: true)
         Text(state.bridgeRoot.appendingPathComponent("inbox").path)
             .font(.system(size: 12, design: .monospaced)).textSelection(.enabled).foregroundColor(.secondary)
         if let queued = state.pendingReview {
             if queued.isEmpty {
-                Label("收件箱没有积压任务", systemImage: "checkmark.circle").foregroundColor(.secondary)
+                Label(L("收件箱没有积压任务"), systemImage: "checkmark.circle").foregroundColor(.secondary)
             } else {
-                Text("发现\(queued.count)个旧请求，请勾选要执行的任务").font(.headline)
-                Text("点“查看命令”核对内容。未勾选的旧请求会归档到skipped/，不会执行。")
+                Text(L("发现%lld个旧请求，请勾选要执行的任务", Int64(queued.count))).font(.headline)
+                Text(L("点“查看命令”核对内容。未勾选的旧请求会归档到skipped/，不会执行。"))
                     .foregroundColor(.secondary).font(.callout)
                 LazyVStack(alignment: .leading, spacing: 8) {
                     ForEach(queued, id: \.self) { id in
@@ -456,7 +476,7 @@ struct DetailsSheet: View {
                                 set: { if $0 { selectedIDs.insert(id) } else { selectedIDs.remove(id) } }
                             )).font(.system(.body, design: .monospaced))
                             Spacer()
-                            Button(expandedRequest == id ? "收起" : "查看命令") {
+                            Button(expandedRequest == id ? L("收起") : L("查看命令")) {
                                 if expandedRequest == id {
                                     expandedRequest = nil
                                     requestDescription = nil
@@ -470,13 +490,15 @@ struct DetailsSheet: View {
                                     case .success(let text): requestDescription = text
                                     case .failure(let error):
                                         selectedIDs.remove(id)
-                                        requestDescription = "无法预览 · \(error.localizedDescription)"
+                                        requestDescription = L("无法预览 · %@", error.localizedDescription)
                                     }
                                 }
-                            }.controlSize(.small).fixedSize().accessibilityHint("核对任务\(id)的工作目录和命令")
+                            }.controlSize(.small).fixedSize()
+                                .accessibilityLabel((expandedRequest == id ? L("收起") : L("查看命令")) + " · " + id)
+                                .accessibilityHint(L("核对任务%@的工作目录和命令", id))
                         }
                         if expandedRequest == id {
-                            Text(requestDescription ?? "正在读取…")
+                            Text(requestDescription ?? L("正在读取…"))
                                 .font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .padding(10).frame(maxWidth: .infinity, alignment: .leading)
@@ -484,12 +506,12 @@ struct DetailsSheet: View {
                         }
                     }
                 }
-                Button("查看收件箱") { NSWorkspace.shared.open(state.bridgeRoot.appendingPathComponent("inbox")) }
+                Button(L("查看收件箱")) { NSWorkspace.shared.open(state.bridgeRoot.appendingPathComponent("inbox")) }
             }
-        } else if state.inspecting { ProgressView("正在检查队列…").controlSize(.small) }
-        else { Button("重新检查收件箱") { state.inspect() } }
+        } else if state.inspecting { ProgressView(L("正在检查队列…")).controlSize(.small) }
+        else { Button(L("重新检查收件箱")) { state.inspect() } }
         Divider()
-        option("随App启动接收命令", "下次启动如有积压任务，会等待你确认。", $automatic)
+        option(L("随App启动接收命令"), L("下次启动如有积压任务，会等待你确认。"), $automatic)
     }
 
     private func idList(_ ids: [String]) -> some View {
@@ -502,42 +524,42 @@ struct DetailsSheet: View {
         StatusLine(text: state.relayTitle + " · " + state.taskSummary, color: state.relayColor)
         if let issue = state.relay.error { Text(issue).foregroundColor(.orange) }
         if let time = state.relay.lastChecked {
-            Text("上次检查 \(time.formatted(date: .omitted, time: .standard))").font(.caption).foregroundColor(.secondary)
+            Text(L("上次检查 %@", time.formatted(date: .omitted, time: .standard))).font(.caption).foregroundColor(.secondary)
         }
         if !state.relay.runningIDs.isEmpty {
-            Text("正在运行").font(.headline)
+            Text(L("正在运行")).font(.headline)
             ForEach(state.relay.runningIDs, id: \.self) { id in
                 HStack {
                     Text(id).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                     Spacer()
-                    Button("中断…") {
+                    Button(L("中断…")) {
                         interruptIDs = [id]
                         confirmInterrupt = true
-                    }.controlSize(.small).fixedSize().accessibilityHint("仅中断任务\(id)")
+                    }.controlSize(.small).fixedSize().accessibilityLabel(L("仅中断任务%@", id))
                 }
             }
-            Text(state.relayRequested ? "中断某个任务后，中继仍会接收新命令。" : "已停止接收。关闭此窗口后，已领取的任务会继续运行至完成。")
+            Text(state.relayRequested ? L("中断某个任务后，中继仍会接收新命令。") : L("已停止接收。关闭此窗口后，已领取的任务会继续运行至完成。"))
                 .foregroundColor(.secondary)
-                .alert("中断所选的\(interruptIDs.count)项命令？", isPresented: $confirmInterrupt) {
-                    Button("继续运行", role: .cancel) {}
-                    Button("中断", role: .destructive) { state.bridge.interrupt(ids: interruptIDs) }
+                .alert(L("中断所选的%lld项命令？", Int64(interruptIDs.count)), isPresented: $confirmInterrupt) {
+                    Button(L("继续运行"), role: .cancel) {}
+                    Button(L("中断"), role: .destructive) { state.bridge.interrupt(ids: interruptIDs) }
                 } message: {
-                    Text(interruptIDs.sorted().joined(separator: "\n") + "\n已经完成的操作无法撤回，请核对任务是否产生了部分结果。")
+                    Text(interruptIDs.sorted().joined(separator: "\n") + "\n" + L("已经完成的操作无法撤回，请核对任务是否产生了部分结果。"))
                 }
             if state.relay.runningIDs.count > 1 && !state.relayRequested {
-                Button("中断以上全部任务…") {
+                Button(L("中断以上全部任务…")) {
                     interruptIDs = Set(state.relay.runningIDs)
                     confirmInterrupt = true
                 }
             }
         }
-        if state.relayRequested { Button("停止接收新命令") { state.stopRelay() } }
+        if state.relayRequested { Button(L("停止接收新命令")) { state.stopRelay() } }
         Divider()
-        Text("收件箱").font(.headline)
-        if state.relay.queuedIDs.isEmpty { Text("暂无排队任务").foregroundColor(.secondary) }
+        Text(L("收件箱")).font(.headline)
+        if state.relay.queuedIDs.isEmpty { Text(L("暂无排队任务")).foregroundColor(.secondary) }
         else { idList(state.relay.queuedIDs) }
         if FileManager.default.fileExists(atPath: state.bridgeRoot.path) {
-            Button("在访达中查看中继目录") { NSWorkspace.shared.open(state.bridgeRoot) }
+            Button(L("在访达中查看中继目录")) { NSWorkspace.shared.open(state.bridgeRoot) }
         }
     }
 }
@@ -556,33 +578,39 @@ struct MenuBarPopoverView: View {
                 Text("GeminiApprover").font(.system(size: 15, weight: .bold, design: .rounded))
                 Spacer()
                 Button { open(.preferences) } label: {
-                    Label("设置", systemImage: "gearshape").labelStyle(.iconOnly)
-                }.buttonStyle(.plain).help("设置")
+                    Label(L("设置"), systemImage: "gearshape").labelStyle(.iconOnly)
+                }.buttonStyle(.plain).help(L("设置")).disabled(!state.canOpenSheet)
+            }
+            if state.sheet != nil {
+                Text(L("请先关闭主窗口中的对话框，再打开其他面板。"))
+                    .foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Divider()
-            service("自动审批", status: state.approvalTitle, color: state.phaseColor,
-                    info: state.phase == .limited || state.phase == .unconfirmed ? state.detail : "\(state.scope) · 本次点击\(state.clickCount)次",
-                    action: state.actionTitle) {
+            service(L("自动审批"), status: state.approvalTitle, color: state.phaseColor,
+                    info: state.phase == .limited || state.phase == .unconfirmed ? state.detail : L("%@ · 本次点击%lld次", state.scope, Int64(state.clickCount)),
+                    action: state.actionTitle, disabled: state.pausing) {
                 if state.trusted { state.toggleApproval() }
                 else { open(nil); state.requestPermission() }
             }
-            service("命令中继", status: state.relayTitle, color: state.relayColor,
-                    info: state.relay.error ?? state.taskSummary, action: state.relayRequested ? "停止接收" : state.pendingReview != nil ? "检查队列…" : "开启中继…") {
+            service(L("命令中继"), status: state.relayTitle, color: state.relayColor,
+                    info: state.relay.error ?? state.taskSummary,
+                    action: state.relayRequested ? L("停止接收") : state.pendingReview != nil ? L("检查队列…") : L("开启中继…"),
+                    disabled: !state.canToggleRelay) {
                 if state.relayRequested { state.stopRelay() } else { open(.startBridge) }
             }
             Divider()
             HStack {
-                Button("查看任务") { open(.tasks) }
+                Button(L("查看任务")) { open(.tasks) }.disabled(!state.canOpenSheet)
                 Spacer()
-                Button("全部停止") {
+                Button(L("全部停止")) {
                     state.stopAll()
                     if !state.relay.runningIDs.isEmpty { open(.tasks) }
                 }.disabled(!state.hasActivity)
             }
             HStack {
-                Button { open(nil) } label: { Label("打开主窗口", systemImage: "macwindow") }
+                Button { open(nil) } label: { Label(L("打开主窗口"), systemImage: "macwindow") }
                 Spacer()
-                Button("退出", action: quit)
+                Button(L("退出"), action: quit)
             }.buttonStyle(.plain).foregroundColor(.secondary)
         }
         .font(.system(size: 12)).padding(16).frame(width: 320)
@@ -590,14 +618,14 @@ struct MenuBarPopoverView: View {
         .onReceive(state.objectWillChange) { _ in resize() }
     }
 
-    private func service(_ name: String, status: String, color: Color, info: String, action: String,
+    private func service(_ name: String, status: String, color: Color, info: String, action: String, disabled: Bool,
                          run: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(name).font(.system(size: 12)).foregroundColor(.secondary)
             HStack {
                 StatusLine(text: status, color: color)
                 Spacer()
-                Button(action, action: run).controlSize(.small).disabled(state.closing)
+                Button(action, action: run).controlSize(.small).disabled(state.closing || disabled)
             }
             Text(info).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
         }
@@ -605,7 +633,7 @@ struct MenuBarPopoverView: View {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     let state = AppState()
     private static let mainWindowOriginKey = "mainWindowOrigin"
     private var mainWindow: NSWindow?
@@ -649,18 +677,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let bar = NSMenu()
         let main = NSMenu()
         bar.addItem(withTitle: "GeminiApprover", action: nil, keyEquivalent: "").submenu = main
-        main.addItem(withTitle: "设置…", action: #selector(showSettings), keyEquivalent: ",").target = self
+        main.addItem(withTitle: L("设置…"), action: #selector(showSettings), keyEquivalent: ",").target = self
         main.addItem(.separator())
-        main.addItem(withTitle: "隐藏GeminiApprover", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        main.addItem(withTitle: "退出GeminiApprover", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        let edit = NSMenu(title: "编辑")
-        bar.addItem(withTitle: "编辑", action: nil, keyEquivalent: "").submenu = edit
-        edit.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        edit.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
-        let windows = NSMenu(title: "窗口")
-        bar.addItem(withTitle: "窗口", action: nil, keyEquivalent: "").submenu = windows
-        windows.addItem(withTitle: "关闭", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        windows.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        main.addItem(withTitle: L("隐藏GeminiApprover"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        main.addItem(withTitle: L("退出GeminiApprover"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let edit = NSMenu(title: L("编辑"))
+        bar.addItem(withTitle: L("编辑"), action: nil, keyEquivalent: "").submenu = edit
+        edit.addItem(withTitle: L("复制"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: L("全选"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let windows = NSMenu(title: L("窗口"))
+        bar.addItem(withTitle: L("窗口"), action: nil, keyEquivalent: "").submenu = windows
+        windows.addItem(withTitle: L("关闭"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windows.addItem(withTitle: L("最小化"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         NSApp.mainMenu = bar
         NSApp.windowsMenu = windows
     }
@@ -699,6 +727,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func showSettings() { show(.preferences) }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        menuItem.action != #selector(showSettings) || state.canOpenSheet
+    }
 
     private func show(_ page: AppSheet?) {
         let menuScreen = panel.isVisible ? panel.screen : nil
@@ -742,10 +774,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if !UserDefaults.standard.bool(forKey: "explainedMenuBar") {
             let alert = NSAlert()
-            alert.messageText = "关闭窗口后仍在菜单栏运行"
-            alert.informativeText = "点击菜单栏图标可查看任务、停止自动化或退出应用。"
-            alert.addButton(withTitle: "关闭窗口")
-            alert.addButton(withTitle: "取消")
+            alert.messageText = L("关闭窗口后仍在菜单栏运行")
+            alert.informativeText = L("点击菜单栏图标可查看任务、停止自动化或退出应用。")
+            alert.addButton(withTitle: L("关闭窗口"))
+            alert.addButton(withTitle: L("取消"))
             guard alert.runModal() == .alertFirstButtonReturn else { return false }
             UserDefaults.standard.set(true, forKey: "explainedMenuBar")
         }
@@ -758,11 +790,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         var interrupt = false
         if !state.relay.runningIDs.isEmpty {
             let alert = NSAlert()
-            alert.messageText = "仍有\(state.relay.runningIDs.count)项命令在运行"
-            alert.informativeText = "退出会停止接收新命令。中断任务不能撤回已发生的操作。"
-            alert.addButton(withTitle: "完成后退出")
-            alert.addButton(withTitle: "取消")
-            alert.addButton(withTitle: "中断并退出")
+            alert.messageText = L("仍有%lld项命令在运行", Int64(state.relay.runningIDs.count))
+            alert.informativeText = L("退出会停止接收新命令。中断任务不能撤回已发生的操作。")
+            alert.addButton(withTitle: L("完成后退出"))
+            alert.addButton(withTitle: L("取消"))
+            alert.addButton(withTitle: L("中断并退出"))
             switch alert.runModal() {
             case .alertFirstButtonReturn: break
             case .alertThirdButtonReturn: interrupt = true

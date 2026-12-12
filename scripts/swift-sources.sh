@@ -1,0 +1,12 @@
+# 从仓库根目录source本文件。每个编译目标都从同一份清单取源码。
+localization_sources=(app-src/Localization.swift)
+approval_sources=("${localization_sources[@]}" app-src/ApproverCore.swift)
+bridge_sources=("${localization_sources[@]}" app-src/BridgeWatcher.swift)
+lease_sources=("${localization_sources[@]}" app-src/ProcessLease.swift)
+watcher_sources=("${lease_sources[@]}" app-src/WatcherSession.swift)
+cli_sources=("${watcher_sources[@]}" app-src/ApproverCore.swift gemini_v3.swift)
+ax_sources=("${lease_sources[@]}" app-src/axtool.swift)
+log_sources=("${localization_sources[@]}" app-src/FileLog.swift)
+panel_sources=("${localization_sources[@]}" app-src/MenuBarPanel.swift)
+placement_sources=("${localization_sources[@]}" app-src/MainWindowPlacement.swift)
+app_sources=("${approval_sources[@]}" app-src/{BridgeWatcher,ProcessLease,FileLog,AppState,MenuBarPanel,MainWindowPlacement,GeminiApprover}.swift)
