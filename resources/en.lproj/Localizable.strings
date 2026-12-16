@@ -28,7 +28,6 @@
 "中断任务…" = "Interrupt tasks…";
 "中断并退出" = "Interrupt and quit";
 "中断某个任务后，中继仍会接收新命令。" = "The relay will keep accepting new commands after you interrupt a task.";
-"中继" = "Relay";
 "中继 [%@] %@" = "Relay [%@] %@";
 "中继 [%@] %@，结果待投递" = "Relay [%@] %@, delivery pending";
 "中继 [%@] 已跳过" = "Relay [%@] Skipped.";
@@ -36,6 +35,7 @@
 "中继 [%@] 无法归档请求：%@" = "Relay [%@] Could not archive the request. %@";
 "中继 [%@] 缺少结果，已标记为中断" = "Relay [%@] Marked as interrupted because the result is missing.";
 "中继 [%@] 请求无效" = "Relay [%@] Invalid request.";
+"中继" = "Relay";
 "中继任务" = "Relay tasks";
 "中继写入结果失败，会重试：%@" = "The relay could not deliver the result and will retry. %@";
 "中继协议已复制" = "Relay guide copied";
@@ -51,8 +51,8 @@
 "中继未能在清理期限内确认命令退出。" = "The relay could not confirm that the command exited before the cleanup deadline.";
 "中继路径须为当前用户拥有的真实目录" = "The relay path must be a directory owned by the current user and cannot be a symbolic link";
 "仅中断任务%@" = "Interrupt only %@";
-"仅预览" = "Preview only";
 "仅预览 · %@ · %@" = "Preview only · %@ · %@";
+"仅预览" = "Preview only";
 "仅预览匹配结果" = "Preview only";
 "会短暂离开当前对话。检测到你正在操作Gemini时暂缓切换。" = "Temporarily switch chats when you’re not using Gemini.";
 "保持唤醒失败" = "Couldn’t keep display awake";
@@ -142,10 +142,15 @@
 "开始预览" = "Start preview";
 "开始预览，仅检查当前对话" = "Preview started for the current chat";
 "当前" = "Current";
-"当前对话" = "Current chat";
 "当前对话 · 已点击「%@」" = "Current chat · Clicked “%@”";
+"当前对话 · 已自动回复「继续」（%lld/%lld）" = "Current chat · Sent \"继续\" (%lld/%lld)";
+"当前对话 · 已达连续自动继续上限（%lld次），请手动确认" = "Current chat · Auto-continue limit reached (%lld), check manually";
+"当前对话 · 自动继续发送失败，已暂停该条重试" = "Current chat · Could not send auto-continue, stopped retrying";
+"当前对话" = "Current chat";
 "当前对话匹配「%@」" = "Found “%@” in the current chat";
+"当前对话可自动继续" = "Current chat ready to auto-continue";
 "当前对话和后台对话 · 输入时暂缓切换" = "Checking all chats. Switching pauses while you type.";
+"当前对话因步数上限暂停时自动发送“继续”（单对话最多连续3次）。" = "Automatically send \"继续\" when the current chat pauses at the step limit (up to 3 times in a row).";
 "当前未发现审批按钮" = "No approval button found";
 "成功" = "Success";
 "打开Gemini" = "Open Gemini";
@@ -249,6 +254,7 @@
 "正在连接…" = "Connecting…";
 "正在预览" = "Previewing";
 "此操作无法撤销。保留去重记录、排队、运行中和待投递的任务。" = "This cannot be undone. Used IDs, queued tasks, running tasks and undelivered results will be kept.";
+"步数上限自动继续" = "Auto-continue on step limit";
 "永久" = "Forever";
 "测试窗口" = "Test window";
 "清理" = "Delete";
@@ -294,8 +300,8 @@
 "请求授权" = "Request access";
 "请求无效" = "Invalid request";
 "请求须为当前用户的普通文件" = "The request must be a regular file owned by the current user";
-"超时" = "Timed out";
 "超时  %@秒" = "Timeout  %@ s";
+"超时" = "Timed out";
 "辅助功能授权已撤销，已停止审批。恢复授权后请手动启动。" = "Accessibility access was revoked. Auto-approval stopped. Restore access and restart the monitor manually.";
 "辅助功能权限已撤销" = "Accessibility access was revoked";
 "辅助功能权限已撤销，审批已暂停" = "Accessibility access revoked. Approvals paused.";

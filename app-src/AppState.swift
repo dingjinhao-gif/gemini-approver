@@ -122,6 +122,12 @@ final class AppState: ObservableObject {
             preferences.set(autoSwitchBackground, forKey: "autoSwitchBackground")
         }
     }
+    @Published var autoContinue: Bool {
+        didSet {
+            control.setAutoContinue(autoContinue)
+            preferences.set(autoContinue, forKey: "autoContinue")
+        }
+    }
     @Published var preventDisplaySleep: Bool {
         didSet {
             preferences.set(preventDisplaySleep, forKey: "preventDisplaySleep")
@@ -159,15 +165,17 @@ final class AppState: ObservableObject {
         self.trusted = trusted()
         let background = defaults.bool(forKey: "autoSwitchBackground")
         let preview = defaults.bool(forKey: "previewOnly")
+        let autoContinueSaved = defaults.bool(forKey: "autoContinue")
         autoSwitchBackground = background
         previewOnly = preview
+        autoContinue = autoContinueSaved
         preventDisplaySleep = defaults.bool(forKey: "preventDisplaySleep")
         showInDock = defaults.object(forKey: "showInDock") as? Bool ?? true
         startAtLaunch = defaults.bool(forKey: "relayOptInV2")
         let savedDays = defaults.object(forKey: "retentionDays") as? Int ?? 30
         let days = [0, 7, 30, 90].contains(savedDays) ? savedDays : 30
         retentionDays = days
-        control = ApprovalRunControl(autoSwitchBackground: background, previewOnly: preview)
+        control = ApprovalRunControl(autoSwitchBackground: background, previewOnly: preview, autoContinue: autoContinueSaved)
         bridgeRoot = home.appendingPathComponent("gemini-bridge", isDirectory: true)
         bridge = BridgeWatcher(root: bridgeRoot, scanInterval: scanInterval)
         fileLog = FileLog(url: home.appendingPathComponent("gemini-approver/app.log"))

@@ -415,12 +415,16 @@ struct DetailsSheet: View {
     }
 
     @ViewBuilder private var preferences: some View {
-        Text(L("自动审批")).font(.headline)
-        option(L("仅预览匹配结果"), state.running ? L("请先暂停，再更改审批模式。") : L("检查当前窗口，不会点击或切换对话。"), $state.previewOnly)
-            .disabled(state.running)
-        option(L("自动切换后台对话"), L("会短暂离开当前对话。检测到你正在操作Gemini时暂缓切换。"), $state.autoSwitchBackground)
-            .disabled(state.previewOnly)
-        option(L("监视时保持屏幕唤醒"), L("暂停或退出后恢复系统休眠，手动锁屏仍然生效。"), $state.preventDisplaySleep)
+        Group {
+            Text(L("自动审批")).font(.headline)
+            option(L("仅预览匹配结果"), state.running ? L("请先暂停，再更改审批模式。") : L("检查当前窗口，不会点击或切换对话。"), $state.previewOnly)
+                .disabled(state.running)
+            option(L("自动切换后台对话"), L("会短暂离开当前对话。检测到你正在操作Gemini时暂缓切换。"), $state.autoSwitchBackground)
+                .disabled(state.previewOnly)
+            option(L("步数上限自动继续"), L("当前对话因步数上限暂停时自动发送“继续”（单对话最多连续3次）。"), $state.autoContinue)
+                .disabled(state.previewOnly)
+            option(L("监视时保持屏幕唤醒"), L("暂停或退出后恢复系统休眠，手动锁屏仍然生效。"), $state.preventDisplaySleep)
+        }
         Divider()
         Group {
         Text(L("应用与数据")).font(.headline)

@@ -32,10 +32,16 @@ protocol ApprovalAccessibility {
     func frame(of element: Element) -> CGRect?
     func sameElement(_ lhs: Element, _ rhs: Element) -> Bool
     func press(_ element: Element) -> AXError
+    func isAttributeSettable(_ element: Element, _ name: String) -> Bool
+    func setAttribute(_ element: Element, _ name: String, _ value: AnyObject) -> AXError
+    func sendReturn(to element: Element) -> Bool
     var userIsInteracting: Bool { get }
 }
 
 extension ApprovalAccessibility {
+    func isAttributeSettable(_ element: Element, _ name: String) -> Bool { false }
+    func setAttribute(_ element: Element, _ name: String, _ value: AnyObject) -> AXError { .actionUnsupported }
+    func sendReturn(to element: Element) -> Bool { false }
     var userIsInteracting: Bool { false }
 }
 
@@ -94,6 +100,26 @@ final class GeminiAccessibility: ApprovalAccessibility {
         AXUIElementPerformAction(element, kAXPressAction as CFString)
     }
 
+    func isAttributeSettable(_ element: AXUIElement, _ name: String) -> Bool {
+        var settable = DarwinBoolean(false)
+        guard AXUIElementIsAttributeSettable(element, name as CFString, &settable) == .success else { return false }
+        return settable.boolValue
+    }
+
+    func setAttribute(_ element: AXUIElement, _ name: String, _ value: AnyObject) -> AXError {
+        AXUIElementSetAttributeValue(element, name as CFString, value)
+    }
+
+    func sendReturn(to element: AXUIElement) -> Bool {
+        guard let pid else { return false }
+        _ = AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: true),
+              let up = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: false) else { return false }
+        down.postToPid(pid)
+        up.postToPid(pid)
+        return true
+    }
+
     var userIsInteracting: Bool {
         guard let pid, NSRunningApplication(processIdentifier: pid)?.isActive == true else { return false }
         // 只读最近一次输入距今的时间，不监听或记录用户输入的内容。
@@ -109,6 +135,7 @@ final class ApprovalRunControl {
         fileprivate let generation: UInt64
         let autoSwitchBackground: Bool
         let previewOnly: Bool
+        let autoContinue: Bool
     }
 
     private let condition = NSCondition()
@@ -116,11 +143,13 @@ final class ApprovalRunControl {
     private var running: Bool
     private var autoSwitchBackground: Bool
     private var previewOnly: Bool
+    private var autoContinue: Bool
 
-    init(running: Bool = false, autoSwitchBackground: Bool = true, previewOnly: Bool = false) {
+    init(running: Bool = false, autoSwitchBackground: Bool = true, previewOnly: Bool = false, autoContinue: Bool = false) {
         self.running = running
         self.autoSwitchBackground = autoSwitchBackground
         self.previewOnly = previewOnly
+        self.autoContinue = autoContinue
     }
 
     func setRunning(_ running: Bool) {
@@ -147,6 +176,14 @@ final class ApprovalRunControl {
         invalidate()
     }
 
+    func setAutoContinue(_ enabled: Bool) {
+        condition.lock()
+        defer { condition.unlock() }
+        guard autoContinue != enabled else { return }
+        autoContinue = enabled
+        invalidate()
+    }
+
     private func invalidate() {
         generation &+= 1
         condition.broadcast()
@@ -156,7 +193,8 @@ final class ApprovalRunControl {
         condition.lock()
         defer { condition.unlock() }
         guard running else { return nil }
-        return Snapshot(generation: generation, autoSwitchBackground: autoSwitchBackground, previewOnly: previewOnly)
+        return Snapshot(generation: generation, autoSwitchBackground: autoSwitchBackground,
+                        previewOnly: previewOnly, autoContinue: autoContinue)
     }
 
     func isCurrent(_ snapshot: Snapshot) -> Bool {
@@ -279,6 +317,12 @@ final class ApproverCore<AX: ApprovalAccessibility> {
     private var recentlySent = [SentPrompt]()
     private var emptyOnce = Set<ConversationKey>()
     private var deferredUntil: [ConversationKey: TimeInterval] = [:]
+    private var lastContinuedText: [ConversationKey: String] = [:]
+    private var autoContinueCount: [ConversationKey: Int] = [:]
+    private var autoContinueLimitLogged = Set<ConversationKey>()
+    private var lastAutoContinueAt: [ConversationKey: TimeInterval] = [:]
+    private let maxAutoContinue = 3
+    private let autoContinueCooldown: TimeInterval = 10
     private var nextTarget = 0
     private(set) var metrics = ApprovalMetrics()
     private var deferredForInput = false
@@ -671,8 +715,202 @@ final class ApproverCore<AX: ApprovalAccessibility> {
         return .unconfirmed
     }
 
+    static func shouldAutoContinue(tailText: String, lastBlock: String) -> Bool {
+        let trimmedLast = lastBlock.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if trimmedLast == "继续" || trimmedLast == "continue" { return false }
+        let text = tailText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !text.isEmpty else { return false }
+        let explicitPhrases = [
+            "回复“继续”", "回复\"继续\"", "回复「继续」", "回复『继续』",
+            "输入“继续”", "输入\"继续\"", "发送“继续”", "发送\"继续\"",
+            "说“继续”", "说\"继续\"",
+            "reply \"continue\"", "reply 'continue'", "say \"continue\"", "type \"continue\""
+        ]
+        if explicitPhrases.contains(where: { text.contains($0) }) { return true }
+        let limitCues = [
+            "步数上限", "步数限制", "步骤上限", "达到步数", "单轮步数",
+            "step limit", "turn limit", "tool call limit", "max steps", "maximum steps"
+        ]
+        let continueCues = ["继续", "continue", "resume"]
+        return limitCues.contains(where: { text.contains($0) }) &&
+            continueCues.contains(where: { text.contains($0) })
+    }
+
+    private static func isStopButtonLabel(_ text: String) -> Bool {
+        let label = text.prefix { !"，,（(".contains($0) }.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return ["停止", "停止回复", "停止生成", "stop", "stop response", "stop generating"].contains(label)
+    }
+
+    private static func isSendButtonLabel(_ text: String) -> Bool {
+        let label = text.prefix { !"，,（(".contains($0) }.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return ["发送", "发送消息", "提交", "send", "send message", "submit"].contains(label)
+    }
+
+    private static func isBackupBanner(_ text: String) -> Bool {
+        text.contains("已为本次任务备份关联文件夹中的文件") || text.contains("Files in connected folders were backed up")
+    }
+
+    private struct AutoContinueContext {
+        let composer: Element
+        let composerText: String
+        let isGenerating: Bool
+        let tailText: String
+        let lastBlock: String
+    }
+
+    private func scanAutoContinueContext(in window: Window, session: Session) -> AutoContinueContext? {
+        let viewport = ax.frame(of: window.element)
+        var composer: (element: Element, text: String, y: CGFloat)?
+        var isGenerating = false
+        var messages: [(text: String, y: CGFloat, order: Int)] = []
+        var order = 0
+        func visit(_ parent: Element, depth: Int) {
+            guard depth < 80, control.isCurrent(session),
+                  let children: [Element] = ax.attribute(parent, kAXChildrenAttribute) else { return }
+            for child in children {
+                guard control.isCurrent(session) else { return }
+                guard let role: String = ax.attribute(child, kAXRoleAttribute),
+                      role != kAXOutlineRole, role != kAXToolbarRole, role != kAXWindowRole, role != kAXImageRole else { continue }
+                let frame = ax.frame(of: child)
+                if let viewport, !viewport.isEmpty, let frame, !frame.isEmpty, !frame.intersects(viewport) { continue }
+                if role == kAXButtonRole {
+                    if (ax.attribute(child, kAXEnabledAttribute) as Bool?) != false,
+                       let label = buttonLabel(child), Self.isStopButtonLabel(label) {
+                        isGenerating = true
+                    }
+                    continue
+                }
+                if role == kAXTextAreaRole || role == kAXTextFieldRole {
+                    let value = (ax.attribute(child, kAXValueAttribute) as String?) ?? ""
+                    if role == kAXTextAreaRole && ax.isAttributeSettable(child, kAXValueAttribute) &&
+                        (ax.attribute(child, kAXEnabledAttribute) as Bool?) != false {
+                        let y = frame?.minY ?? CGFloat.greatestFiniteMagnitude
+                        if composer == nil || y >= composer!.y {
+                            composer = (child, value, y)
+                        }
+                    } else {
+                        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty && !Self.isBackupBanner(trimmed) && trimmed != "\u{FFFC}" {
+                            messages.append((trimmed, frame?.minY ?? CGFloat(order), order))
+                            order += 1
+                        }
+                    }
+                    continue
+                }
+                if role == kAXStaticTextRole {
+                    let value = ((ax.attribute(child, kAXValueAttribute) as String?) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !value.isEmpty && !Self.isBackupBanner(value) && value != "\u{FFFC}" {
+                        messages.append((value, frame?.minY ?? CGFloat(order), order))
+                        order += 1
+                    }
+                    continue
+                }
+                visit(child, depth: depth + 1)
+            }
+        }
+        visit(window.element, depth: 0)
+        guard let composer else { return nil }
+        let sorted = messages.sorted { a, b in a.y != b.y ? a.y < b.y : a.order < b.order }
+        let recent = sorted.suffix(3).map(\.text)
+        return AutoContinueContext(
+            composer: composer.element, composerText: composer.text, isGenerating: isGenerating,
+            tailText: recent.joined(separator: "\n"), lastBlock: recent.last ?? ""
+        )
+    }
+
+    private func findSendButton(in window: Window, session: Session) -> Element? {
+        let viewport = ax.frame(of: window.element)
+        func visit(_ parent: Element, depth: Int) -> Element? {
+            guard depth < 80, control.isCurrent(session),
+                  let children: [Element] = ax.attribute(parent, kAXChildrenAttribute) else { return nil }
+            for child in children {
+                guard control.isCurrent(session) else { return nil }
+                guard let role: String = ax.attribute(child, kAXRoleAttribute),
+                      role != kAXOutlineRole, role != kAXToolbarRole, role != kAXWindowRole,
+                      role != kAXStaticTextRole, role != kAXImageRole else { continue }
+                if let viewport, !viewport.isEmpty, let frame = ax.frame(of: child),
+                   !frame.isEmpty, !frame.intersects(viewport) { continue }
+                if role == kAXButtonRole {
+                    if (ax.attribute(child, kAXEnabledAttribute) as Bool?) != false,
+                       let label = buttonLabel(child), Self.isSendButtonLabel(label) {
+                        return child
+                    }
+                    continue
+                }
+                if let found = visit(child, depth: depth + 1) { return found }
+            }
+            return nil
+        }
+        return visit(window.element, depth: 0)
+    }
+
+    private func processAutoContinue(in window: Window, expected: Conversation?, session: Session) -> Observation {
+        guard session.autoContinue, !session.previewOnly, isCurrent(session) else { return .empty }
+        let key = expected?.key ?? ConversationKey(name: window.conversationName, identifier: nil)
+        guard let ctx = scanAutoContinueContext(in: window, session: session) else { return .empty }
+        if ctx.isGenerating { return .empty }
+        let matched = Self.shouldAutoContinue(tailText: ctx.tailText, lastBlock: ctx.lastBlock)
+        if !matched {
+            // 收到正常新回复后，自动重置连续自动继续计数。
+            if !ctx.tailText.isEmpty && lastContinuedText[key] != ctx.tailText {
+                autoContinueCount[key] = 0
+                autoContinueLimitLogged.remove(key)
+            }
+            return .empty
+        }
+        if lastContinuedText[key] == ctx.tailText { return .empty }
+        if !ctx.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .empty }
+        if userIsInteracting { return .interrupted }
+        let now = uptime()
+        if let lastTime = lastAutoContinueAt[key], now - lastTime < autoContinueCooldown { return .empty }
+        let used = autoContinueCount[key] ?? 0
+        if used >= maxAutoContinue {
+            if autoContinueLimitLogged.insert(key).inserted {
+                onLog(.warning, L("当前对话 · 已达连续自动继续上限（%lld次），请手动确认", Int64(maxAutoContinue)), nil)
+            }
+            return .empty
+        }
+        guard stillSelected(window, expected, background: false, session: session),
+              findPrompt(in: window, session: session) == nil,
+              !userIsInteracting, isCurrent(session) else { return .changed }
+        lastContinuedText[key] = ctx.tailText
+        lastAutoContinueAt[key] = now
+        _ = ax.setAttribute(ctx.composer, kAXFocusedAttribute, kCFBooleanTrue)
+        guard ax.setAttribute(ctx.composer, kAXValueAttribute, "继续" as NSString) == .success else {
+            onLog(.warning, L("当前对话 · 自动继续发送失败，已暂停该条重试"), nil)
+            return .empty
+        }
+        guard control.wait(switchInterval, for: session), isCurrent(session) else { return .interrupted }
+        var sent = false
+        if let sendButton = findSendButton(in: window, session: session) {
+            sent = ax.press(sendButton) == .success
+        } else {
+            sent = ax.sendReturn(to: ctx.composer)
+        }
+        guard sent else {
+            onLog(.warning, L("当前对话 · 自动继续发送失败，已暂停该条重试"), nil)
+            return .empty
+        }
+        let nextCount = used + 1
+        autoContinueCount[key] = nextCount
+        let message = L("当前对话 · 已自动回复「继续」（%lld/%lld）", Int64(nextCount), Int64(maxAutoContinue))
+        onLog(.foreground, message, nil)
+        return .sent(message)
+    }
+
     private func preview(window: Window, prompt: Prompt?, targets: [Conversation], session: Session) -> CycleResult {
-        var message = prompt.map { L("当前对话匹配「%@」", $0.label) } ?? L("当前未发现审批按钮")
+        var message: String
+        if let prompt {
+            message = L("当前对话匹配「%@」", prompt.label)
+        } else if session.autoContinue,
+                  let ctx = scanAutoContinueContext(in: window, session: session),
+                  !ctx.isGenerating,
+                  ctx.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  Self.shouldAutoContinue(tailText: ctx.tailText, lastBlock: ctx.lastBlock) {
+            message = L("当前对话可自动继续")
+        } else {
+            message = L("当前未发现审批按钮")
+        }
         if !targets.isEmpty { message = L("%@ · 后台%lld项待查看", message, Int64(targets.count)) }
         let detail = L("仅预览 · %@ · %@", window.conversationName, message)
         if control.isCurrent(session), lastPreview?.generation != session.generation || lastPreview?.message != detail {
@@ -734,7 +972,15 @@ final class ApproverCore<AX: ApprovalAccessibility> {
         case .pending: return waiting
         case .sent(let message): status = (message, true, .monitoring)
         case .interrupted: return busy
-        case .empty: break
+        case .empty:
+            if session.autoContinue && prompt == nil {
+                switch processAutoContinue(in: start, expected: origin, session: session) {
+                case .changed: return changed
+                case .interrupted: return busy
+                case .sent(let message): status = (message, true, .monitoring)
+                case .empty, .pending: break
+                }
+            }
         }
 
         guard session.autoSwitchBackground, isCurrent(session) else { return status }

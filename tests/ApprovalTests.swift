@@ -6,6 +6,7 @@ private final class FakeAX: ApprovalAccessibility {
         let id: String
         let role: String
         var values: [String: Any] = [:]
+        var settable: Set<String> = []
         var children: [Element] = []
         var invalidated = false
         var press: () -> AXError = { .success }
@@ -21,6 +22,8 @@ private final class FakeAX: ApprovalAccessibility {
     let window = Element("window", role: kAXWindowRole)
     let outline = Element("sidebar", role: kAXOutlineRole)
     var presses: [String] = []
+    var setValues: [(String, String)] = []
+    var returnSends: [String] = []
     var running = true
     var hasWindow = true
     var userIsInteracting = false
@@ -43,6 +46,18 @@ private final class FakeAX: ApprovalAccessibility {
     func frame(of element: Element) -> CGRect? { element.frame }
     func sameElement(_ lhs: Element, _ rhs: Element) -> Bool { lhs === rhs }
     func press(_ element: Element) -> AXError { presses.append(element.id); return element.press() }
+    func isAttributeSettable(_ element: Element, _ name: String) -> Bool { element.settable.contains(name) }
+    func setAttribute(_ element: Element, _ name: String, _ value: AnyObject) -> AXError {
+        if element.invalidated { return .invalidUIElement }
+        if name == kAXValueAttribute, !element.settable.contains(name) { return .attributeUnsupported }
+        element.values[name] = value
+        if name == kAXValueAttribute, let text = value as? String { setValues.append((element.id, text)) }
+        return .success
+    }
+    func sendReturn(to element: Element) -> Bool {
+        returnSends.append(element.id)
+        return true
+    }
 
     func conversation(_ id: String, name: String, ready: Bool = true) -> Element {
         let status = ready ? "，需要注意" : ""
@@ -774,6 +789,127 @@ private func testFolderAccessPrompt() {
     }
 }
 
+private func testAutoContinueOnStepLimit() {
+    // 1. 关键词判定单元测试
+    typealias Watcher = ApproverCore<FakeAX>
+    precondition(Watcher.shouldAutoContinue(tailText: "剩余 2 项收尾（受本轮步数上限暂停，回复“继续”即可 15 秒完成）", lastBlock: "剩余 2 项收尾（受本轮步数上限暂停，回复“继续”即可 15 秒完成）"))
+    precondition(Watcher.shouldAutoContinue(tailText: "Hit the tool call limit. Reply \"continue\" to resume.", lastBlock: "Hit the tool call limit."))
+    precondition(!Watcher.shouldAutoContinue(tailText: "受本轮步数上限暂停，回复“继续”即可", lastBlock: "继续"))
+    precondition(!Watcher.shouldAutoContinue(tailText: "全部任务已完成，没有遗留项。", lastBlock: "全部任务已完成"))
+
+    func makeScene(_ ax: FakeAX, messageText: String, composerText: String = "", withSendButton: Bool = true, withStopButton: Bool = false) -> (FakeAX.Element, FakeAX.Element) {
+        let msg = FakeAX.Element("msg", role: kAXTextAreaRole)
+        msg.values[kAXValueAttribute] = messageText
+        msg.frame = CGRect(x: 10, y: 10, width: 80, height: 40)
+
+        let composer = FakeAX.Element("composer", role: kAXTextAreaRole, description: "接下来做什么？")
+        composer.values[kAXValueAttribute] = composerText
+        composer.settable.insert(kAXValueAttribute)
+        composer.frame = CGRect(x: 10, y: 60, width: 80, height: 30)
+
+        var nodes = [msg, composer]
+        if withSendButton {
+            let send = FakeAX.Element("send", role: kAXButtonRole, description: "发送")
+            send.frame = CGRect(x: 80, y: 65, width: 15, height: 15)
+            nodes.append(send)
+        }
+        if withStopButton {
+            let stop = FakeAX.Element("stop", role: kAXButtonRole, description: "停止回复")
+            stop.frame = CGRect(x: 80, y: 65, width: 15, height: 15)
+            nodes.append(stop)
+        }
+        let body = FakeAX.Element("body", role: kAXGroupRole)
+        body.children = nodes
+        ax.activate("长任务", approval: body)
+        return (msg, composer)
+    }
+
+    // 2. 默认关闭时不触发
+    do {
+        let ax = FakeAX()
+        _ = makeScene(ax, messageText: "受本轮步数上限暂停，回复“继续”即可完成")
+        let (core, session) = watcher(ax, control: ApprovalRunControl(running: true, autoSwitchBackground: false))
+        _ = core.cycle(session)
+        precondition(ax.setValues.isEmpty && ax.presses.isEmpty && ax.returnSends.isEmpty)
+    }
+
+    // 3. 开启后通过发送按钮触发；同条不重复；草稿不覆盖；生成中不触发；上限3次后暂停；新回复重置计数
+    do {
+        let ax = FakeAX()
+        var now = 100.0
+        let control = ApprovalRunControl(running: true, autoSwitchBackground: false, autoContinue: true)
+        let (core, session) = watcher(ax, control: control, uptime: { now })
+        var warnings = [String]()
+        core.onLog = { kind, text, _ in if kind == .warning { warnings.append(text) } }
+
+        // 正在生成时不触发
+        _ = makeScene(ax, messageText: "受本轮步数上限暂停，回复“继续”即可", withStopButton: true)
+        _ = core.cycle(session)
+        precondition(ax.setValues.isEmpty && ax.presses.isEmpty)
+
+        // 输入框已有草稿时不触发
+        _ = makeScene(ax, messageText: "受本轮步数上限暂停，回复“继续”即可", composerText: "我先改一下需求")
+        _ = core.cycle(session)
+        precondition(ax.setValues.isEmpty && ax.presses.isEmpty)
+
+        // 第1次触发（有发送按钮）
+        let (msg1, _) = makeScene(ax, messageText: "受本轮步数上限暂停，回复“继续”即可（第1轮）", withSendButton: true)
+        let r1 = core.cycle(session)
+        precondition(r1.status.contains("1/3") && ax.setValues.count == 1 && ax.setValues[0].1 == "继续" && ax.presses == ["send"])
+
+        // 同一条消息不重复发送
+        now += 20
+        _ = core.cycle(session)
+        precondition(ax.setValues.count == 1)
+
+        // 冷却期内即使消息变化也不发
+        msg1.values[kAXValueAttribute] = "受本轮步数上限暂停，回复“继续”即可（第2轮）"
+        now -= 15
+        _ = core.cycle(session)
+        precondition(ax.setValues.count == 1)
+
+        // 第2次触发（无发送按钮，回退到回车发送）
+        now += 20
+        _ = makeScene(ax, messageText: "受本轮步数上限暂停，回复“继续”即可（第2轮）", withSendButton: false)
+        let r2 = core.cycle(session)
+        precondition(r2.status.contains("2/3") && ax.setValues.count == 2 && ax.returnSends == ["composer"])
+
+        // 第3次触发
+        now += 20
+        _ = makeScene(ax, messageText: "受本轮步数上限暂停，回复“继续”即可（第3轮）", withSendButton: true)
+        let r3 = core.cycle(session)
+        precondition(r3.status.contains("3/3") && ax.setValues.count == 3)
+
+        // 第4次触发被上限3次拦住，记录1次告警
+        now += 20
+        _ = makeScene(ax, messageText: "受本轮步数上限暂停，回复“继续”即可（第4轮）", withSendButton: true)
+        _ = core.cycle(session)
+        precondition(ax.setValues.count == 3 && warnings.count == 1)
+        // 再次扫描不重复刷告警
+        now += 20
+        _ = core.cycle(session)
+        precondition(warnings.count == 1)
+
+        // 收到正常回复后自动重置连续计数，再次遇到步数上限可重新从 1/3 开始
+        _ = makeScene(ax, messageText: "已完成全部构建和验证。")
+        _ = core.cycle(session)
+        now += 20
+        _ = makeScene(ax, messageText: "新任务受步数上限暂停，回复“继续”即可", withSendButton: true)
+        let rReset = core.cycle(session)
+        precondition(rReset.status.contains("1/3") && ax.setValues.count == 4)
+    }
+
+    // 4. 仅预览模式只提示不发送
+    do {
+        let ax = FakeAX()
+        _ = makeScene(ax, messageText: "受本轮步数上限暂停，回复“继续”即可")
+        let control = ApprovalRunControl(running: true, autoSwitchBackground: false, previewOnly: true, autoContinue: true)
+        let (core, session) = watcher(ax, control: control)
+        let res = core.cycle(session)
+        precondition(res.phase == .preview && res.status == L("当前对话可自动继续") && ax.setValues.isEmpty && ax.presses.isEmpty)
+    }
+}
+
 @main
 struct ApprovalTests {
     static func main() {
@@ -807,6 +943,7 @@ struct ApprovalTests {
         testEnglishSidebarStatus()
         testBoundedBackgroundScan()
         testFolderAccessPrompt()
-        print(L("%lld组自动审批回归测试通过", Int64(30)))
+        testAutoContinueOnStepLimit()
+        print(L("%lld组自动审批回归测试通过", Int64(31)))
     }
 }
