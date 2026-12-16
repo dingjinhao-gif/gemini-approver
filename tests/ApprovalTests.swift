@@ -725,6 +725,55 @@ private func testBoundedBackgroundScan() {
     precondition(ax.presses.suffix(3) == ["row2", "row3", "origin"])
 }
 
+private func testFolderAccessPrompt() {
+    // 文件夹访问授权卡片：取消 Esc + 允许 ⌘↵（支持 AXDescription 与 AXTitle，以及“正在等待输入”状态）
+    do {
+        let ax = FakeAX()
+        let cancel = FakeAX.Element("cancel", role: kAXButtonRole)
+        cancel.values[kAXTitleAttribute] = "取消 Esc"
+        let allow = FakeAX.Element("allow-folder", role: kAXButtonRole)
+        allow.values[kAXTitleAttribute] = "允许 ⌘↵"
+        let card = FakeAX.Element("folder-card", role: kAXGroupRole)
+        card.children = [cancel, allow]
+        allow.press = { card.children.removeAll { $0 === allow }; return .success }
+        ax.activate("39_正式接收器", approval: card)
+        let (core, session) = watcher(ax, control: ApprovalRunControl(running: true, autoSwitchBackground: false))
+        let result = core.cycle(session)
+        precondition(result.phase == .monitoring && result.status.contains("允许") && ax.presses == ["allow-folder"])
+    }
+    do {
+        let ax = FakeAX()
+        let cancel = FakeAX.Element("cancel", role: kAXButtonRole, description: "Cancel Esc")
+        let allow = FakeAX.Element("allow-en", role: kAXButtonRole, description: "Allow")
+        let card = FakeAX.Element("folder-card-en", role: kAXGroupRole)
+        card.children = [cancel, allow]
+        allow.press = { card.children.removeAll { $0 === allow }; return .success }
+        ax.activate("Workspace", approval: card)
+        let (core, session) = watcher(ax, control: ApprovalRunControl(running: true, autoSwitchBackground: false))
+        _ = core.cycle(session)
+        precondition(ax.presses == ["allow-en"])
+    }
+    do {
+        let ax = FakeAX()
+        let home = ax.conversation("home", name: "首页", ready: false)
+        let bg = ax.conversation("bg", name: "39_正式接收器", ready: false)
+        bg.values[kAXDescriptionAttribute] = "“39_正式接收器”，正在等待输入"
+        let cancel = FakeAX.Element("cancel-bg", role: kAXButtonRole)
+        cancel.values[kAXTitleAttribute] = "取消"
+        let allow = FakeAX.Element("allow-bg", role: kAXButtonRole)
+        allow.values[kAXTitleAttribute] = "允许"
+        let bgCard = FakeAX.Element("bg-card", role: kAXGroupRole)
+        bgCard.children = [cancel, allow]
+        allow.press = { bgCard.children.removeAll { $0 === allow }; return .success }
+        bg.press = { ax.activate("39_正式接收器", approval: bgCard, selected: bg); return .success }
+        home.press = { ax.activate("首页", selected: home); return .success }
+        ax.activate("首页", selected: home)
+        let (core, session) = watcher(ax)
+        _ = core.cycle(session)
+        precondition(ax.presses == ["bg", "allow-bg", "home"])
+    }
+}
+
 @main
 struct ApprovalTests {
     static func main() {
@@ -757,6 +806,7 @@ struct ApprovalTests {
         testQuotedConversationNames()
         testEnglishSidebarStatus()
         testBoundedBackgroundScan()
-        print(L("%lld组自动审批回归测试通过", Int64(29)))
+        testFolderAccessPrompt()
+        print(L("%lld组自动审批回归测试通过", Int64(30)))
     }
 }

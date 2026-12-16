@@ -246,7 +246,7 @@ final class ApproverCore<AX: ApprovalAccessibility> {
 
         // 保留Gemini按钮上的原文和大小写，快捷键提示不写进日志。
         var label: String {
-            description.prefix { !"，,（(".contains($0) }.trimmingCharacters(in: .whitespacesAndNewlines)
+            description.prefix { !"，,（(⌘".contains($0) }.trimmingCharacters(in: .whitespacesAndNewlines)
         }
     }
 
@@ -307,11 +307,18 @@ final class ApproverCore<AX: ApprovalAccessibility> {
     static func isApprovalLabel(_ description: String) -> Bool {
         let label = description.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if label == "允许" || label == "allow" { return true }
-        guard let separator = label.firstIndex(where: { "，,（(".contains($0) }) else { return false }
-        let button = label[..<separator].trimmingCharacters(in: .whitespaces)
-        let suffix = label[label.index(after: separator)...].trimmingCharacters(in: .whitespaces)
-        return (button == "允许" || button == "allow") &&
-            (suffix.hasPrefix("键盘快捷键") || suffix.hasPrefix("快捷键") || suffix.hasPrefix("keyboard shortcut"))
+        if let separator = label.firstIndex(where: { "，,（(".contains($0) }) {
+            let button = label[..<separator].trimmingCharacters(in: .whitespaces)
+            let suffix = label[label.index(after: separator)...].trimmingCharacters(in: .whitespaces)
+            return (button == "允许" || button == "allow") &&
+                (suffix.hasPrefix("键盘快捷键") || suffix.hasPrefix("快捷键") || suffix.hasPrefix("keyboard shortcut"))
+        }
+        if let cmd = label.firstIndex(of: "⌘") {
+            let button = label[..<cmd].trimmingCharacters(in: .whitespaces)
+            let shortcut = label[cmd...].filter { !$0.isWhitespace }
+            return (button == "允许" || button == "allow") && ["⌘↩", "⌘↵", "⌘⏎"].contains(shortcut)
+        }
+        return false
     }
 
     private func isCurrent(_ session: ApprovalRunControl.Snapshot) -> Bool {
@@ -332,7 +339,8 @@ final class ApproverCore<AX: ApprovalAccessibility> {
         let english = ["needs attention", "requires attention", "needs input", "requires input", "waiting for input",
                        "waiting for approval", "awaiting approval", "requires approval"]
         if english.contains(text) { return true }
-        return ["需要注意", "需要输入", "等待输入", "等待确认", "等待批准", "等待审批", "等待你", "等待您"]
+        return ["需要注意", "需要输入", "等待输入", "等待确认", "等待批准", "等待审批", "等待你", "等待您",
+                "正在等待输入", "正在等待确认", "正在等待批准", "正在等待审批"]
             .contains { text.hasPrefix($0) }
     }
 
@@ -431,15 +439,33 @@ final class ApproverCore<AX: ApprovalAccessibility> {
 
     // “允许”也可能出现在无关设置中。优先匹配Gemini的审批快捷键；
     // 没有快捷键时，必须看到同一个请求内的否定按钮。
+    private func buttonLabel(_ element: Element) -> String? {
+        if let description: String = ax.attribute(element, kAXDescriptionAttribute),
+           !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return description
+        }
+        if let title: String = ax.attribute(element, kAXTitleAttribute),
+           !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return title
+        }
+        return nil
+    }
+
     private func matchesRequest(_ description: String, siblings: [Element]) -> Bool {
         guard Self.isApprovalLabel(description) else { return false }
         let normalized = description.lowercased().filter { !$0.isWhitespace }
-        if normalized.contains("commandreturn") || normalized.contains("⌘↩") { return true }
+        if normalized.contains("commandreturn") || normalized.contains("commandenter") ||
+            normalized.contains("⌘↩") || normalized.contains("⌘↵") || normalized.contains("⌘⏎") {
+            return true
+        }
         return siblings.contains { sibling in
             guard (ax.attribute(sibling, kAXRoleAttribute) as String?) == kAXButtonRole,
-                  let text: String = ax.attribute(sibling, kAXDescriptionAttribute) else { return false }
-            let label = text.prefix { !"，,（(".contains($0) }.trimmingCharacters(in: .whitespaces).lowercased()
-            return ["拒绝", "不允许", "deny", "don't allow", "don’t allow"].contains(label)
+                  let text = buttonLabel(sibling) else { return false }
+            var label = text.prefix { !"，,（(⎋".contains($0) }.trimmingCharacters(in: .whitespaces).lowercased()
+            for suffix in [" esc", " escape"] where label.hasSuffix(suffix) {
+                label = String(label.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
+            }
+            return ["拒绝", "不允许", "取消", "deny", "don't allow", "don’t allow", "cancel"].contains(label)
         }
     }
 
@@ -462,7 +488,7 @@ final class ApproverCore<AX: ApprovalAccessibility> {
                 if let viewport, !viewport.isEmpty, let frame = ax.frame(of: child),
                    !frame.isEmpty, !frame.intersects(viewport) { continue }
                 if role == kAXButtonRole {
-                    guard let description: String = ax.attribute(child, kAXDescriptionAttribute),
+                    guard let description = buttonLabel(child),
                           matchesRequest(description, siblings: children),
                           (ax.attribute(child, kAXEnabledAttribute) as Bool?) != false else { continue }
                     if let owner: Element = ax.attribute(child, kAXWindowAttribute),
@@ -552,7 +578,7 @@ final class ApproverCore<AX: ApprovalAccessibility> {
               ax.sameElement(fresh.container, live) || identifier(fresh.container) == fresh.containerID,
               (ax.attribute(fresh.button, kAXRoleAttribute) as String?) == kAXButtonRole,
               (ax.attribute(fresh.button, kAXEnabledAttribute) as Bool?) != false,
-              (ax.attribute(fresh.button, kAXDescriptionAttribute) as String?) == fresh.description,
+              buttonLabel(fresh.button) == fresh.description,
               isCurrent(session) else { return .changed }
         if background && userIsInteracting { return .interrupted }
         guard control.isCurrent(session) else { return .interrupted }
