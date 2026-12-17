@@ -790,12 +790,53 @@ private func testFolderAccessPrompt() {
 }
 
 private func testAutoContinueOnStepLimit() {
-    // 1. 关键词判定单元测试
+    // 1. 关键词判定单元测试（含防误触回归：讨论“步数上限自动继续”功能本身或反引号代码不能误触发）
     typealias Watcher = ApproverCore<FakeAX>
     precondition(Watcher.shouldAutoContinue(tailText: "剩余 2 项收尾（受本轮步数上限暂停，回复“继续”即可 15 秒完成）", lastBlock: "剩余 2 项收尾（受本轮步数上限暂停，回复“继续”即可 15 秒完成）"))
     precondition(Watcher.shouldAutoContinue(tailText: "Hit the tool call limit. Reply \"continue\" to resume.", lastBlock: "Hit the tool call limit."))
+    precondition(Watcher.shouldAutoContinue(tailText: "本轮已达步数限制暂停，请继续完成剩余步骤。", lastBlock: "本轮已达步数限制暂停，请继续完成剩余步骤。"))
+    precondition(!Watcher.shouldAutoContinue(tailText: "在界面里打开「设置 → 步数上限自动继续」并确保自动审批处于开启状态即可使用。", lastBlock: "在界面里打开「设置 → 步数上限自动继续」并确保自动审批处于开启状态即可使用。"))
+    precondition(!Watcher.shouldAutoContinue(tailText: "代码里匹配 `回复“继续”` 等短语。", lastBlock: "代码里匹配 `回复“继续”` 等短语。"))
     precondition(!Watcher.shouldAutoContinue(tailText: "受本轮步数上限暂停，回复“继续”即可", lastBlock: "继续"))
     precondition(!Watcher.shouldAutoContinue(tailText: "全部任务已完成，没有遗留项。", lastBlock: "全部任务已完成"))
+
+    // 1.5 原生「停止」+「继续」卡片按钮（默认关闭时不点，开启后前台和后台都能直接点「继续」）
+    do {
+        let ax = FakeAX()
+        let stop = FakeAX.Element("stop-card", role: kAXButtonRole, description: "停止")
+        let cont = FakeAX.Element("continue-card", role: kAXButtonRole, description: "继续")
+        let card = FakeAX.Element("step-limit-card", role: kAXGroupRole)
+        card.children = [stop, cont]
+        cont.press = { card.children.removeAll { $0 === cont }; return .success }
+        ax.activate("自研投屏设计", approval: card)
+
+        // 默认关闭时不点
+        let (coreOff, sessionOff) = watcher(ax, control: ApprovalRunControl(running: true, autoSwitchBackground: false, autoContinue: false))
+        _ = coreOff.cycle(sessionOff)
+        precondition(ax.presses.isEmpty)
+
+        // 开启自动继续后直接点击「继续」
+        let (coreOn, sessionOn) = watcher(ax, control: ApprovalRunControl(running: true, autoSwitchBackground: false, autoContinue: true))
+        let res = coreOn.cycle(sessionOn)
+        precondition(res.phase == .monitoring && res.status.contains("继续") && ax.presses == ["continue-card"])
+    }
+    do {
+        // 后台对话出现原生「停止」+「继续」卡片（侧栏标记“需要注意”），开启自动继续后可切过去点并切回
+        let ax = FakeAX()
+        let home = ax.conversation("home", name: "gemini助手", ready: false)
+        let bg = ax.conversation("bg", name: "自研投屏设计", ready: true)
+        let stop = FakeAX.Element("bg-stop", role: kAXButtonRole, description: "停止")
+        let cont = FakeAX.Element("bg-continue", role: kAXButtonRole, description: "继续")
+        let card = FakeAX.Element("bg-step-card", role: kAXGroupRole)
+        card.children = [stop, cont]
+        cont.press = { card.children.removeAll { $0 === cont }; return .success }
+        bg.press = { ax.activate("自研投屏设计", approval: card, selected: bg); return .success }
+        home.press = { ax.activate("gemini助手", selected: home); return .success }
+        ax.activate("gemini助手", selected: home)
+        let (core, session) = watcher(ax, control: ApprovalRunControl(running: true, autoSwitchBackground: true, autoContinue: true))
+        _ = core.cycle(session)
+        precondition(ax.presses == ["bg", "bg-continue", "home"])
+    }
 
     func makeScene(_ ax: FakeAX, messageText: String, composerText: String = "", withSendButton: Bool = true, withStopButton: Bool = false) -> (FakeAX.Element, FakeAX.Element) {
         let msg = FakeAX.Element("msg", role: kAXTextAreaRole)

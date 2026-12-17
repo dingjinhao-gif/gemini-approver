@@ -365,6 +365,23 @@ final class ApproverCore<AX: ApprovalAccessibility> {
         return false
     }
 
+    static func isContinueLabel(_ description: String) -> Bool {
+        let label = description.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if label == "继续" || label == "continue" { return true }
+        if let separator = label.firstIndex(where: { "，,（(".contains($0) }) {
+            let button = label[..<separator].trimmingCharacters(in: .whitespaces)
+            let suffix = label[label.index(after: separator)...].trimmingCharacters(in: .whitespaces)
+            return (button == "继续" || button == "continue") &&
+                (suffix.hasPrefix("键盘快捷键") || suffix.hasPrefix("快捷键") || suffix.hasPrefix("keyboard shortcut"))
+        }
+        if let cmd = label.firstIndex(of: "⌘") {
+            let button = label[..<cmd].trimmingCharacters(in: .whitespaces)
+            let shortcut = label[cmd...].filter { !$0.isWhitespace }
+            return (button == "继续" || button == "continue") && ["⌘↩", "⌘↵", "⌘⏎"].contains(shortcut)
+        }
+        return false
+    }
+
     private func isCurrent(_ session: ApprovalRunControl.Snapshot) -> Bool {
         control.isCurrent(session) && isTrusted() && control.isCurrent(session)
     }
@@ -495,22 +512,36 @@ final class ApproverCore<AX: ApprovalAccessibility> {
         return nil
     }
 
-    private func matchesRequest(_ description: String, siblings: [Element]) -> Bool {
-        guard Self.isApprovalLabel(description) else { return false }
-        let normalized = description.lowercased().filter { !$0.isWhitespace }
-        if normalized.contains("commandreturn") || normalized.contains("commandenter") ||
-            normalized.contains("⌘↩") || normalized.contains("⌘↵") || normalized.contains("⌘⏎") {
-            return true
+    private func normalizedSiblingButton(_ element: Element) -> String? {
+        guard (ax.attribute(element, kAXRoleAttribute) as String?) == kAXButtonRole,
+              let text = buttonLabel(element) else { return nil }
+        var label = text.prefix { !"，,（(⎋".contains($0) }.trimmingCharacters(in: .whitespaces).lowercased()
+        for suffix in [" esc", " escape"] where label.hasSuffix(suffix) {
+            label = String(label.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
         }
-        return siblings.contains { sibling in
-            guard (ax.attribute(sibling, kAXRoleAttribute) as String?) == kAXButtonRole,
-                  let text = buttonLabel(sibling) else { return false }
-            var label = text.prefix { !"，,（(⎋".contains($0) }.trimmingCharacters(in: .whitespaces).lowercased()
-            for suffix in [" esc", " escape"] where label.hasSuffix(suffix) {
-                label = String(label.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
+        return label
+    }
+
+    private func matchesRequest(_ description: String, siblings: [Element], allowContinue: Bool) -> Bool {
+        if Self.isApprovalLabel(description) {
+            let normalized = description.lowercased().filter { !$0.isWhitespace }
+            if normalized.contains("commandreturn") || normalized.contains("commandenter") ||
+                normalized.contains("⌘↩") || normalized.contains("⌘↵") || normalized.contains("⌘⏎") {
+                return true
             }
-            return ["拒绝", "不允许", "取消", "deny", "don't allow", "don’t allow", "cancel"].contains(label)
+            return siblings.contains { sibling in
+                guard let label = normalizedSiblingButton(sibling) else { return false }
+                return ["拒绝", "不允许", "取消", "deny", "don't allow", "don’t allow", "cancel"].contains(label)
+            }
         }
+        // Gemini 原生步数上限暂停卡片会成对出现「停止」+「继续」按钮，仅在用户开启自动继续时点击。
+        if allowContinue && Self.isContinueLabel(description) {
+            return siblings.contains { sibling in
+                guard let label = normalizedSiblingButton(sibling) else { return false }
+                return ["停止", "取消", "stop", "cancel"].contains(label)
+            }
+        }
+        return false
     }
 
     private func identifier(_ element: Element) -> String? {
@@ -533,7 +564,7 @@ final class ApproverCore<AX: ApprovalAccessibility> {
                    !frame.isEmpty, !frame.intersects(viewport) { continue }
                 if role == kAXButtonRole {
                     guard let description = buttonLabel(child),
-                          matchesRequest(description, siblings: children),
+                          matchesRequest(description, siblings: children, allowContinue: session.autoContinue),
                           (ax.attribute(child, kAXEnabledAttribute) as Bool?) != false else { continue }
                     if let owner: Element = ax.attribute(child, kAXWindowAttribute),
                        !ax.sameElement(owner, window.element) { continue }
@@ -715,10 +746,23 @@ final class ApproverCore<AX: ApprovalAccessibility> {
         return .unconfirmed
     }
 
+    private static func stripBacktickSpans(_ text: String) -> String {
+        var result = ""
+        var inside = false
+        for ch in text {
+            if ch == "`" {
+                inside.toggle()
+                continue
+            }
+            if !inside { result.append(ch) }
+        }
+        return result
+    }
+
     static func shouldAutoContinue(tailText: String, lastBlock: String) -> Bool {
         let trimmedLast = lastBlock.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if trimmedLast == "继续" || trimmedLast == "continue" { return false }
-        let text = tailText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let text = stripBacktickSpans(tailText).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !text.isEmpty else { return false }
         let explicitPhrases = [
             "回复“继续”", "回复\"继续\"", "回复「继续」", "回复『继续』",
@@ -731,9 +775,17 @@ final class ApproverCore<AX: ApprovalAccessibility> {
             "步数上限", "步数限制", "步骤上限", "达到步数", "单轮步数",
             "step limit", "turn limit", "tool call limit", "max steps", "maximum steps"
         ]
-        let continueCues = ["继续", "continue", "resume"]
+        let pauseCues = [
+            "暂停", "中断", "受限", "已达", "达到", "触发", "超出",
+            "paused", "stopped", "reached", "hit", "exceeded"
+        ]
+        let actionCues = [
+            "回复继续", "回复「继续", "回复“继续", "请继续", "可以继续", "即可继续", "继续完成",
+            "to continue", "to resume", "reply continue"
+        ]
         return limitCues.contains(where: { text.contains($0) }) &&
-            continueCues.contains(where: { text.contains($0) })
+            pauseCues.contains(where: { text.contains($0) }) &&
+            actionCues.contains(where: { text.contains($0) })
     }
 
     private static func isStopButtonLabel(_ text: String) -> Bool {
@@ -767,6 +819,11 @@ final class ApproverCore<AX: ApprovalAccessibility> {
         func visit(_ parent: Element, depth: Int) {
             guard depth < 80, control.isCurrent(session),
                   let children: [Element] = ax.attribute(parent, kAXChildrenAttribute) else { return }
+            let hasContinueSibling = children.contains { sibling in
+                guard (ax.attribute(sibling, kAXRoleAttribute) as String?) == kAXButtonRole,
+                      let label = buttonLabel(sibling) else { return false }
+                return Self.isContinueLabel(label)
+            }
             for child in children {
                 guard control.isCurrent(session) else { return }
                 guard let role: String = ax.attribute(child, kAXRoleAttribute),
@@ -774,7 +831,8 @@ final class ApproverCore<AX: ApprovalAccessibility> {
                 let frame = ax.frame(of: child)
                 if let viewport, !viewport.isEmpty, let frame, !frame.isEmpty, !frame.intersects(viewport) { continue }
                 if role == kAXButtonRole {
-                    if (ax.attribute(child, kAXEnabledAttribute) as Bool?) != false,
+                    if !hasContinueSibling,
+                       (ax.attribute(child, kAXEnabledAttribute) as Bool?) != false,
                        let label = buttonLabel(child), Self.isStopButtonLabel(label) {
                         isGenerating = true
                     }
