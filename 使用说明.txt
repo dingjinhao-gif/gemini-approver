@@ -1,4 +1,4 @@
-GeminiApprover 1.7.1使用说明
+GeminiApprover 1.7.2使用说明
 ==========================
 
 安装

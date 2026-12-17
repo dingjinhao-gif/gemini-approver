@@ -1,4 +1,4 @@
-GeminiApprover 1.7.1 User Guide
+GeminiApprover 1.7.2 User Guide
 ===============================
 
 Installation
