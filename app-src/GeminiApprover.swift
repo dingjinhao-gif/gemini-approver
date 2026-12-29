@@ -43,6 +43,15 @@ private extension AppState {
         if relay.error != nil || pendingReview != nil || relay.phase == .waitingForLock { return .orange }
         return relay.phase == .listening ? .green : relay.runningIDs.isEmpty ? .secondary : .blue
     }
+    var chatLoopColor: Color {
+        guard chatLoopRunning else { return .secondary }
+        switch chatLoopState.phase {
+        case .off: return .secondary
+        case .permissionRequired, .waitingForApp, .waitingForWindow, .limitReached: return .orange
+        case .watching: return .green
+        case .runningCommand: return .blue
+        }
+    }
     var actionSymbol: String { !trusted ? "lock.open" : running ? "pause.fill" : previewOnly ? "eye" : "play.fill" }
 }
 
@@ -68,10 +77,11 @@ struct ContentView: View {
             }
             ApprovalCard(state: state)
             RelayCard(state: state)
+            ChatLoopCard(state: state)
             ActivityView(state: state)
         }
         .padding(.horizontal, 20).padding(.bottom, 20).padding(.top, 4)
-        .frame(minWidth: 530, idealWidth: 610, minHeight: 585, idealHeight: 650)
+        .frame(minWidth: 530, idealWidth: 610, minHeight: 675, idealHeight: 740)
         .background(Color(nsColor: .windowBackgroundColor))
         .overlay(alignment: .bottom) {
             if let message = state.notice, state.sheet == nil {
@@ -213,6 +223,53 @@ private struct RelayCard: View {
                 } else {
                     Button(action: state.copyGuide) { Label(L("复制协议"), systemImage: "doc.on.doc") }
                 }
+            }.font(.system(size: 12, weight: .medium)).buttonStyle(.plain).foregroundColor(.primary.opacity(0.78))
+        }.padding(18).surface()
+    }
+}
+
+@MainActor
+private struct ChatLoopCard: View {
+    @ObservedObject var state: AppState
+    private var subtitle: String {
+        if state.chatLoopRunning {
+            let base = state.chatLoopState.status.isEmpty ? state.chatLoopTitle : state.chatLoopState.status
+            if state.chatLoopState.round > 0 {
+                return L("%@ · 第%lld/%lld轮", base, Int64(state.chatLoopState.round), Int64(state.chatLoopState.maxRounds))
+            }
+            return base
+        }
+        return L("让高思考对话模式直接读写本地代码与执行命令。")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Image(systemName: "chevron.left.forwardslash.chevron.right").font(.system(size: 17, weight: .medium))
+                    .frame(width: 40, height: 40).foregroundColor(.teal)
+                    .background(Color.teal.opacity(0.12), in: RoundedRectangle(cornerRadius: 11)).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 10) {
+                        Text(L("对话模式编程")).font(.system(size: 15, weight: .semibold))
+                        StatusLine(text: state.chatLoopTitle, color: state.chatLoopColor)
+                    }
+                    Text(subtitle)
+                        .font(.system(size: 12)).foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 2)
+                Button(state.chatLoopRunning ? L("停止") : L("开启")) {
+                    state.toggleChatLoop()
+                }.fixedSize().disabled(state.closing)
+            }
+            HStack(spacing: 18) {
+                Button(action: state.copyChatLoopPrompt) {
+                    Label(L("复制提示词"), systemImage: "doc.on.doc")
+                }
+                Button(action: state.chooseChatLoopDirectory) {
+                    Label(L("目录：%@", state.chatLoopFolderName), systemImage: "folder")
+                }.help(state.chatLoopDirectory)
+                Spacer()
             }.font(.system(size: 12, weight: .medium)).buttonStyle(.plain).foregroundColor(.primary.opacity(0.78))
         }.padding(18).surface()
     }
@@ -604,6 +661,13 @@ struct MenuBarPopoverView: View {
                     disabled: !state.canToggleRelay) {
                 if state.relayRequested { state.stopRelay() } else { open(.startBridge) }
             }
+            service(L("对话模式编程"), status: state.chatLoopTitle, color: state.chatLoopColor,
+                    info: state.chatLoopRunning && !state.chatLoopState.status.isEmpty ? state.chatLoopState.status : L("目录：%@", state.chatLoopFolderName),
+                    action: state.chatLoopRunning ? L("停止") : L("开启"),
+                    disabled: false) {
+                if state.trusted { state.toggleChatLoop() }
+                else { open(nil); state.requestPermission() }
+            }
             Divider()
             HStack {
                 Button(L("查看任务")) { open(.tasks) }.disabled(!state.canOpenSheet)
@@ -672,8 +736,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window.titlebarAppearsTransparent = true
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.isReleasedWhenClosed = false
-        window.contentMinSize = NSSize(width: 530, height: 585)
-        window.setContentSize(NSSize(width: 610, height: 650))
+        window.contentMinSize = NSSize(width: 530, height: 675)
+        window.setContentSize(NSSize(width: 610, height: 740))
         window.setFrameAutosaveName("GeminiApprover.Console")
         window.delegate = self
         return window

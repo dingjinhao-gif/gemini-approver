@@ -1,4 +1,4 @@
-# GeminiApprover 1.7 command relay protocol
+# GeminiApprover 1.8 command relay protocol
 
 Copying this guide does not enable the relay or authorize any action. Wait until the app shows **Listening** and submit only commands the user has approved. Any local program with write access to the inbox can submit commands. The relay runs them under the current macOS account and cannot verify that Gemini wrote the file.
 

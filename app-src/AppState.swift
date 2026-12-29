@@ -90,6 +90,7 @@ final class AppState: ObservableObject {
     private let logQueue = DispatchQueue(label: "GeminiApprover.log", qos: .utility)
     let bridge: BridgeWatcher
     let bridgeRoot: URL
+    let chatLoop: ChatLoopController
     let guide: String?
     @Published private var approvalLease: ProcessLease?
     @Published private(set) var running = false
@@ -102,6 +103,14 @@ final class AppState: ObservableObject {
     @Published private(set) var powerFailed = false
     @Published private(set) var logEntries: [LogEntry] = []
     @Published private(set) var relay = BridgeWatcher.State()
+    @Published private(set) var chatLoopRunning = false
+    @Published private(set) var chatLoopState = ChatLoopState()
+    @Published var chatLoopDirectory: String {
+        didSet {
+            preferences.set(chatLoopDirectory, forKey: "chatLoopDirectory")
+            chatLoop.setDefaultCwd(chatLoopDirectory)
+        }
+    }
     @Published private(set) var pendingReview: [String]?
     @Published private(set) var inspecting = false
     @Published private(set) var relayRequested = false
@@ -176,8 +185,11 @@ final class AppState: ObservableObject {
         let days = [0, 7, 30, 90].contains(savedDays) ? savedDays : 30
         retentionDays = days
         control = ApprovalRunControl(autoSwitchBackground: background, previewOnly: preview, autoContinue: autoContinueSaved)
+        let savedChatDir = defaults.string(forKey: "chatLoopDirectory") ?? home.path
+        chatLoopDirectory = savedChatDir
         bridgeRoot = home.appendingPathComponent("gemini-bridge", isDirectory: true)
         bridge = BridgeWatcher(root: bridgeRoot, scanInterval: scanInterval)
+        chatLoop = ChatLoopController(defaultCwd: savedChatDir, isTrusted: trusted)
         fileLog = FileLog(url: home.appendingPathComponent("gemini-approver/app.log"))
         let url = protocolURL ?? AppLanguage.guideURL
         guide = url.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
@@ -188,6 +200,17 @@ final class AppState: ObservableObject {
             DispatchQueue.main.async { self.appendLog(kind == .warning ? .warning : .bridge, message) }
         }
         bridge.setStateHandler { [weak self] state in self?.relay = state }
+        chatLoop.onLog = { [weak self] kind, message in
+            guard let self else { return }
+            DispatchQueue.main.async { self.appendLog(kind, message) }
+        }
+        chatLoop.onState = { [weak self] state in
+            guard let self else { return }
+            DispatchQueue.main.async {
+                self.chatLoopState = state
+                self.chatLoopRunning = state.phase != .off
+            }
+        }
     }
 
     func launch() {
@@ -253,10 +276,66 @@ final class AppState: ObservableObject {
         return text
     }
 
-    var hasActivity: Bool { running || relayRequested || !relay.runningIDs.isEmpty || inspecting || pendingReview != nil }
+    var chatLoopTitle: String {
+        guard chatLoopRunning else { return L("已关闭") }
+        switch chatLoopState.phase {
+        case .off: return L("已关闭")
+        case .permissionRequired: return L("需要辅助功能权限")
+        case .waitingForApp: return L("等待Gemini启动")
+        case .waitingForWindow: return L("等待Gemini窗口")
+        case .watching: return L("监听中")
+        case .runningCommand: return L("执行命令中")
+        case .limitReached: return L("已达轮数上限")
+        }
+    }
+
+    var chatLoopFolderName: String {
+        URL(fileURLWithPath: ChatLoopParser.expandPath(chatLoopDirectory)).lastPathComponent
+    }
+
+    var hasActivity: Bool { running || chatLoopRunning || relayRequested || !relay.runningIDs.isEmpty || inspecting || pendingReview != nil }
     var canOpenSheet: Bool { sheet == nil && !closing }
     var canToggleRelay: Bool { relayRequested || (canOpenSheet && !inspecting) }
     var statusSummary: String { L("审批%@ · 中继%@ · %@", approvalTitle, relayTitle, taskSummary) }
+
+    func toggleChatLoop() {
+        if chatLoopRunning {
+            stopChatLoop()
+            return
+        }
+        refreshPermission()
+        guard trusted else { requestPermission(); return }
+        guard !closing else { return }
+        chatLoop.setDefaultCwd(chatLoopDirectory)
+        chatLoopRunning = true
+        chatLoop.start()
+    }
+
+    func stopChatLoop() {
+        guard chatLoopRunning else { return }
+        chatLoopRunning = false
+        chatLoop.stop()
+    }
+
+    func copyChatLoopPrompt() {
+        let text = ChatLoopParser.promptText(defaultCwd: chatLoopDirectory)
+        NSPasteboard.general.clearContents()
+        let ok = NSPasteboard.general.setString(text, forType: .string)
+        showNotice(ok ? L("对话模式编程提示词已复制") : L("写入剪贴板失败"))
+    }
+
+    func chooseChatLoopDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = URL(fileURLWithPath: ChatLoopParser.expandPath(chatLoopDirectory), isDirectory: true)
+        panel.prompt = L("选择")
+        if panel.runModal() == .OK, let url = panel.url {
+            chatLoopDirectory = url.path
+            showNotice(L("默认工作目录已设为%@", url.lastPathComponent))
+        }
+    }
 
     func refreshPermission() {
         let granted = permission()
@@ -267,6 +346,9 @@ final class AppState: ObservableObject {
         if !granted && running {
             pause()
             appendLog(.warning, L("辅助功能权限已撤销，审批已暂停"))
+        }
+        if !granted && chatLoopRunning {
+            stopChatLoop()
         }
     }
 
@@ -406,6 +488,7 @@ final class AppState: ObservableObject {
 
     func stopAll() {
         pause()
+        stopChatLoop()
         stopRelay()
         if !relay.runningIDs.isEmpty { sheet = .tasks }
         else { sheet = nil }
@@ -416,6 +499,7 @@ final class AppState: ObservableObject {
         closing = true
         inspection += 1
         pause()
+        stopChatLoop()
         bridge.shutdownAsync(interrupt: interrupt) { [logQueue] in
             logQueue.async { DispatchQueue.main.async(execute: completion) }
         }

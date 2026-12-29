@@ -951,6 +951,39 @@ private func testAutoContinueOnStepLimit() {
     }
 }
 
+private func testPinnedConversationNames() {
+    for (name, description) in [
+        ("carplay", "“carplay，已固定”，需要注意"),
+        ("carplay", #""carplay, pinned", Needs attention"#),
+        ("carplay", "carplay，已固定，需要注意"),
+    ] {
+        let ax = FakeAX()
+        let current = ax.conversation("current", name: name)
+        current.values[kAXDescriptionAttribute] = description
+        let other = ax.conversation("other", name: "gemini助手", ready: false)
+        other.values[kAXDescriptionAttribute] = "“gemini助手”，进行中"
+        let button = ax.approval("ok")
+        ax.activate(name, approval: button)
+        let (core, session) = watcher(ax)
+        let result = core.cycle(session)
+        precondition(result.phase == .monitoring && ax.presses == ["ok"], description)
+    }
+    do {
+        let ax = FakeAX()
+        let origin = ax.conversation("origin", name: "carplay", ready: false)
+        origin.values[kAXDescriptionAttribute] = "carplay，已固定"
+        let target = ax.conversation("target", name: "任务B")
+        target.values[kAXDescriptionAttribute] = "“任务B”，需要注意"
+        let button = ax.approval("ok")
+        ax.activate("carplay")
+        target.press = { ax.activate("任务B", approval: button, selected: target); return .success }
+        origin.press = { ax.activate("carplay", selected: origin); return .success }
+        let (core, session) = watcher(ax)
+        let result = core.cycle(session)
+        precondition(result.phase == .monitoring && ax.presses == ["target", "ok", "origin"])
+    }
+}
+
 @main
 struct ApprovalTests {
     static func main() {
@@ -985,6 +1018,7 @@ struct ApprovalTests {
         testBoundedBackgroundScan()
         testFolderAccessPrompt()
         testAutoContinueOnStepLimit()
-        print(L("%lld组自动审批回归测试通过", Int64(31)))
+        testPinnedConversationNames()
+        print(L("%lld组自动审批回归测试通过", Int64(32)))
     }
 }

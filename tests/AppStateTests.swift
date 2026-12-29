@@ -214,7 +214,33 @@ struct AppStateTests {
         wait({ fourth.notice == L("已清理本地日志和已完成任务的内容") }, "清理未完成")
         precondition(result("finish") == nil && !fm.fileExists(atPath: base.appendingPathComponent("gemini-approver/app.log").path))
         shutdown(fourth)
-        print("应用首次启动、互斥、窗口状态、预览、撤权、队列审阅和重启测试通过")
+
+        // ChatLoopParser 单元测试
+        let reply = """
+        先看目录：
+        ```bridge-cmd
+        echo old
+        ```
+        再执行真正命令：
+        ```bridge-cmd
+        # cwd: ~/gemini-approver
+        # timeout: 45
+        git status -sb
+        ```
+        """
+        let parsed = ChatLoopParser.extractLastCommand(from: reply, defaultCwd: "/tmp")
+        precondition(parsed != nil, "未能提取 bridge-cmd")
+        precondition(parsed!.command == "git status -sb", "提取命令不匹配")
+        precondition(parsed!.cwd.hasSuffix("/gemini-approver"), "cwd 未展开")
+        precondition(parsed!.timeout == 45, "timeout 未解析")
+        precondition(ChatLoopParser.extractLastCommand(from: "普通回复，没有命令", defaultCwd: "/tmp") == nil, "普通回复误匹配")
+        let longOut = String(repeating: "A", count: 5000) + String(repeating: "B", count: 5000)
+        let truncated = ChatLoopParser.truncateOutput(longOut, maxChars: 1000)
+        precondition(truncated.contains("truncated") && truncated.hasPrefix("AAA") && truncated.hasSuffix("BBB"), "长输出截断异常")
+        let formatted = ChatLoopParser.formatResult(round: 2, cwd: "/tmp", exitCode: 0, timedOut: false, durationSeconds: 1.25, stdout: "ok", stderr: "")
+        precondition(formatted.contains("[bridge-result round=2 exit=0 duration=1.2s cwd=/tmp]") && formatted.contains("STDOUT:"), "结果格式化异常")
+        precondition(ChatLoopParser.promptText(defaultCwd: "/tmp").contains("/tmp"), "开局提示词未包含默认目录")
+        print("应用首次启动、互斥、窗口状态、预览、撤权、队列审阅、重启及对话模式编程测试通过")
     }
 
     static func capture(_ state: AppState, _ dir: URL) throws {

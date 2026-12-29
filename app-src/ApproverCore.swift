@@ -405,23 +405,44 @@ final class ApproverCore<AX: ApprovalAccessibility> {
             .contains { text.hasPrefix($0) }
     }
 
+    private static func isPinnedMarker(_ text: String) -> Bool {
+        let marker = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return marker == "已固定" || marker == "pinned"
+    }
+
+    private func stripPinnedSuffix(_ raw: String, title: String, restoringName: String?) -> String {
+        if title == raw || title == "Gemini - " + raw || restoringName == raw { return raw }
+        guard let split = raw.lastIndex(where: { $0 == "，" || $0 == "," }) else { return raw }
+        let suffix = String(raw[raw.index(after: split)...])
+        guard Self.isPinnedMarker(suffix) else { return raw }
+        let stripped = raw[..<split].trimmingCharacters(in: .whitespaces)
+        return stripped.isEmpty ? raw : stripped
+    }
+
     private func parseConversation(_ description: String, title: String, restoringName: String?) -> (String, String)? {
         let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "，,"))
         let text = description.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
-        // 标题本身可能含引号和逗号。先比完整名称，再处理格式化的“会话名”，状态。
+        // 标题本身可能含引号和逗号。先比完整名称，再处理格式化的“会话名”，状态（含“已固定/pinned”后缀）。
         if title == text || title == "Gemini - " + text || restoringName == text { return (text, "") }
+        let unpinnedText = stripPinnedSuffix(text, title: title, restoringName: restoringName)
+        if unpinnedText != text,
+           title == unpinnedText || title == "Gemini - " + unpinnedText || restoringName == unpinnedText {
+            return (unpinnedText, "")
+        }
         for (open, close): (Character, Character) in [("“", "”"), ("\"", "\"")] {
             guard text.first == open, let end = text.lastIndex(of: close), end > text.startIndex else { continue }
             let suffix = text[text.index(after: end)...].trimmingCharacters(in: .whitespacesAndNewlines)
             guard suffix.isEmpty || suffix.first == "," || suffix.first == "，" else { continue }
-            let name = String(text[text.index(after: text.startIndex)..<end])
+            let rawName = String(text[text.index(after: text.startIndex)..<end])
+            let name = stripPinnedSuffix(rawName, title: title, restoringName: restoringName)
             guard !name.isEmpty else { return nil }
             return (name, suffix.trimmingCharacters(in: separators))
         }
         // 其余无引号按钮必须有可识别的状态，避免把“更多”等操作当成会话。
         guard let split = text.lastIndex(where: { $0 == "，" || $0 == "," }) else { return nil }
-        let name = text[..<split].trimmingCharacters(in: .whitespaces)
+        let rawName = text[..<split].trimmingCharacters(in: .whitespaces)
+        let name = stripPinnedSuffix(rawName, title: title, restoringName: restoringName)
         let status = text[text.index(after: split)...].trimmingCharacters(in: separators)
         guard !name.isEmpty, Self.isAttentionStatus(status) else { return nil }
         return (name, status)
@@ -878,6 +899,7 @@ final class ApproverCore<AX: ApprovalAccessibility> {
 
     private func findSendButton(in window: Window, session: Session) -> Element? {
         let viewport = ax.frame(of: window.element)
+        var byLabel: Element?
         func visit(_ parent: Element, depth: Int) -> Element? {
             guard depth < 80, control.isCurrent(session),
                   let children: [Element] = ax.attribute(parent, kAXChildrenAttribute) else { return nil }
@@ -889,9 +911,11 @@ final class ApproverCore<AX: ApprovalAccessibility> {
                 if let viewport, !viewport.isEmpty, let frame = ax.frame(of: child),
                    !frame.isEmpty, !frame.intersects(viewport) { continue }
                 if role == kAXButtonRole {
-                    if (ax.attribute(child, kAXEnabledAttribute) as Bool?) != false,
-                       let label = buttonLabel(child), Self.isSendButtonLabel(label) {
-                        return child
+                    if (ax.attribute(child, kAXEnabledAttribute) as Bool?) != false {
+                        if identifier(child) == "send_button" { return child }
+                        if byLabel == nil, let label = buttonLabel(child), Self.isSendButtonLabel(label) {
+                            byLabel = child
+                        }
                     }
                     continue
                 }
@@ -899,7 +923,7 @@ final class ApproverCore<AX: ApprovalAccessibility> {
             }
             return nil
         }
-        return visit(window.element, depth: 0)
+        return visit(window.element, depth: 0) ?? byLabel
     }
 
     private func processAutoContinue(in window: Window, expected: Conversation?, session: Session) -> Observation {
